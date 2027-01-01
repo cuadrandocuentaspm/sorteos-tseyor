@@ -173,6 +173,9 @@ export default function AdminPanel() {
       .on('broadcast', { event: 'draw_sync' }, ({ payload: msg }: { payload: LiveSyncMessage }) => {
         if (!msg) return;
         if (msg.type === 'crank' && msg.crank) {
+          if (msg.crank.senderId && msg.crank.senderId === session.sessionId) {
+            return;
+          }
           setRemoteCrank({
             angle: msg.crank.angle,
             velocity: msg.crank.velocity,
@@ -254,6 +257,7 @@ export default function AdminPanel() {
           angle,
           velocity,
           updatedAt: Date.now(),
+          senderId: session?.sessionId ?? undefined,
         },
         ts: Date.now(),
       };
@@ -262,7 +266,7 @@ export default function AdminPanel() {
         void publicChannelRef.current?.send({ type: 'broadcast', event: 'draw_sync', payload: msg });
       }
     },
-    [currentDraw?.id, currentDraw?.status]
+    [currentDraw?.id, currentDraw?.status, session?.sessionId]
   );
 
   const handleLogin = async (e: React.FormEvent) => {

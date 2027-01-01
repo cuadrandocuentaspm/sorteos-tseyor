@@ -113,6 +113,7 @@ export interface CrankSyncPayload {
   angle: number;
   velocity: number;
   updatedAt: number;
+  senderId?: string;
 }
 
 export interface LiveSyncMessage {

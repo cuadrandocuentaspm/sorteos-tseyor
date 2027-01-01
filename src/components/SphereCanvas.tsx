@@ -57,6 +57,7 @@ const TMP_LOCAL_Z = new THREE.Vector3();
 const TMP_BAFFLE_LOCAL = new THREE.Vector3();
 const TMP_BAFFLE_VEL = new THREE.Vector3();
 const TMP_PROJ_CENTER = new THREE.Vector3();
+const TMP_CRANK_PROJ = new THREE.Vector3();
 const TMP_RAMP_PREV = new THREE.Vector3();
 const TMP_RAMP_POS = new THREE.Vector3();
 const TMP_RAMP_DIR = new THREE.Vector3();
@@ -257,8 +258,8 @@ export default function SphereCanvas({
       const scene = new THREE.Scene();
 
       const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
-      camera.position.set(0.55, -0.75, 11.4);
-      camera.lookAt(0.2, -1.25, 0);
+      camera.position.set(2.9, 0.25, 10.6);
+      camera.lookAt(0.35, -1.15, 0);
 
       renderer = new THREE.WebGLRenderer({
         antialias: true,
@@ -379,9 +380,11 @@ export default function SphereCanvas({
         metalness: 0.72,
       });
       const gripMat = new THREE.MeshStandardMaterial({
-        color: 0x0ea5e9,
-        roughness: 0.25,
-        metalness: 0.2,
+        color: 0x38bdf8,
+        emissive: 0x0284c7,
+        emissiveIntensity: canDrag ? 0.45 : 0.1,
+        roughness: 0.22,
+        metalness: 0.18,
       });
       materialsToDispose.push(metalMat, darkMetalMat, gripMat);
 
@@ -422,11 +425,11 @@ export default function SphereCanvas({
       armTopCap.position.set(0.9, 1.24, 0);
       crankGroup.add(armTopCap);
 
-      const gripGeo = new THREE.CylinderGeometry(0.145, 0.125, 0.68, 22);
+      const gripGeo = new THREE.CylinderGeometry(0.185, 0.16, 0.82, 24);
       geometriesToDispose.push(gripGeo);
       const gripMesh = new THREE.Mesh(gripGeo, gripMat);
       gripMesh.rotation.z = Math.PI / 2;
-      gripMesh.position.set(1.28, 1.24, 0);
+      gripMesh.position.set(1.34, 1.24, 0);
       crankGroup.add(gripMesh);
 
       // --- Minimalist support frame (strictly outside sphere sides) ---
@@ -575,51 +578,72 @@ export default function SphereCanvas({
       let drumVel = 0;
       let lastRemoteTs = 0;
       let isDragging = false;
+      let dragAnchor: 'crank' | 'sphere' = 'sphere';
       let lastDragAngle = 0;
+      let lastPointerY = 0;
+      let pendingDragDelta = 0;
       let lastBroadcastMs = 0;
+      let lastSentVel = 0;
       let animationCompletedFired = false;
       let lastAnimStartSeen: number | null = null;
 
-      const getPointerAngleAroundDrum = (clientX: number, clientY: number): number => {
+      const projectWorldPoint = (wx: number, wy: number, wz: number, buf: THREE.Vector3) => {
         const rect = renderer!.domElement.getBoundingClientRect();
-        TMP_PROJ_CENTER.set(0, 0, 0).project(camera);
-        const centerX = rect.left + (TMP_PROJ_CENTER.x * 0.5 + 0.5) * rect.width;
-        const centerY = rect.top + (-TMP_PROJ_CENTER.y * 0.5 + 0.5) * rect.height;
-        return Math.atan2(clientY - centerY, clientX - centerX);
+        buf.set(wx, wy, wz).project(camera);
+        return {
+          x: rect.left + (buf.x * 0.5 + 0.5) * rect.width,
+          y: rect.top + (-buf.y * 0.5 + 0.5) * rect.height,
+        };
       };
 
       const onPointerDown = (e: PointerEvent) => {
         const p = livePropsRef.current;
         const allow =
-          p.interactive &&
-          p.spinMode === 'manual' &&
-          (p.status === 'running' || p.status === 'idle' || p.status === 'draft');
+          p.interactive && p.spinMode === 'manual' && p.animationStartMs === null;
         if (!allow) return;
+
+        const drumPt = projectWorldPoint(0, 0, 0, TMP_PROJ_CENTER);
+        const crankPt = projectWorldPoint(SPHERE_RADIUS + 0.9, 0, 0, TMP_CRANK_PROJ);
+        const dDrum = Math.hypot(e.clientX - drumPt.x, e.clientY - drumPt.y);
+        const dCrank = Math.hypot(e.clientX - crankPt.x, e.clientY - crankPt.y);
+
+        dragAnchor = dCrank < dDrum ? 'crank' : 'sphere';
+        const pivot = dragAnchor === 'crank' ? crankPt : drumPt;
+
         isDragging = true;
         setHasDragged(true);
-        lastDragAngle = getPointerAngleAroundDrum(e.clientX, e.clientY);
+        lastDragAngle = Math.atan2(e.clientY - pivot.y, e.clientX - pivot.x);
+        lastPointerY = e.clientY;
+        pendingDragDelta = 0;
         renderer!.domElement.setPointerCapture(e.pointerId);
       };
 
       const onPointerMove = (e: PointerEvent) => {
         if (!isDragging) return;
-        const angle = getPointerAngleAroundDrum(e.clientX, e.clientY);
-        let delta = angle - lastDragAngle;
-        // Wrap angle delta into [-PI, PI]
-        if (delta > Math.PI) delta -= Math.PI * 2;
-        if (delta < -Math.PI) delta += Math.PI * 2;
+        const pivot =
+          dragAnchor === 'crank'
+            ? projectWorldPoint(SPHERE_RADIUS + 0.9, 0, 0, TMP_CRANK_PROJ)
+            : projectWorldPoint(0, 0, 0, TMP_PROJ_CENTER);
+
+        const dx = e.clientX - pivot.x;
+        const dyPivot = e.clientY - pivot.y;
+        const distFromPivot = Math.hypot(dx, dyPivot);
+        const angle = Math.atan2(dyPivot, dx);
+
+        let dTheta = angle - lastDragAngle;
+        if (dTheta > Math.PI) dTheta -= Math.PI * 2;
+        if (dTheta < -Math.PI) dTheta += Math.PI * 2;
         lastDragAngle = angle;
 
-        // Visual sense match: dragging clockwise (delta > 0 in screen coords with Y down)
-        // rotates the crank handle & drum in the exact same direction.
-        drumAngle += delta;
-        drumVel = THREE.MathUtils.clamp(delta * 42, -16, 16);
+        const dy = e.clientY - lastPointerY;
+        lastPointerY = e.clientY;
 
-        const now = performance.now();
-        if (livePropsRef.current.onCrankChange && now - lastBroadcastMs > 35) {
-          lastBroadcastMs = now;
-          livePropsRef.current.onCrankChange(drumAngle, drumVel);
-        }
+        // Smooth blend: circular drag around pivot + vertical drag near center / on crank handle
+        const radiusFactor = Math.min(1, distFromPivot / 48);
+        const vertWeight = dragAnchor === 'crank' ? Math.max(0.45, 1 - radiusFactor * 0.45) : 1 - radiusFactor * 0.55;
+        const blended = dTheta * radiusFactor + dy * 0.014 * vertWeight;
+        const clamped = THREE.MathUtils.clamp(blended, -0.45, 0.45);
+        pendingDragDelta = THREE.MathUtils.clamp(pendingDragDelta + clamped, -0.9, 0.9);
       };
 
       const onPointerUp = (e: PointerEvent) => {
@@ -648,7 +672,7 @@ export default function SphereCanvas({
         if (w <= 0 || h <= 0) return;
         camera.aspect = w / h;
         // Pull camera slightly back on narrow mobile portrait screens so crank stays visible
-        camera.position.z = w < 460 ? 13.4 : w < 640 ? 12.2 : 11.4;
+        camera.position.z = w < 460 ? 13.0 : w < 640 ? 11.8 : 10.6;
         camera.updateProjectionMatrix();
         renderer.setSize(w, h, false);
       };
@@ -718,14 +742,33 @@ export default function SphereCanvas({
           const targetVel = extractProgress < 0.05 ? 6.8 : 2.1;
           drumVel = THREE.MathUtils.lerp(drumVel, targetVel, dt * 3.5);
           drumAngle += drumVel * dt;
-        } else if (!isDragging) {
-          // Strong idle damping + zero cut so drum never drifts on its own
-          const damping = isRunning ? 0.945 : 0.86;
+        } else if (isDragging) {
+          // Apply accumulated drag delta smoothly; holding mouse still naturally decays velocity to 0
+          const appliedDelta = pendingDragDelta;
+          pendingDragDelta = 0;
+          drumAngle += appliedDelta;
+          const instantVel = THREE.MathUtils.clamp(appliedDelta / dt, -14, 14);
+          drumVel = THREE.MathUtils.lerp(drumVel, instantVel, 0.45);
+          if (Math.abs(drumVel) < 0.02) drumVel = 0;
+        } else {
+          // Strong damping + zero cut so drum never drifts on its own
+          const damping = isRunning ? 0.94 : 0.85;
           drumVel *= Math.pow(damping, dt * 60);
-          if (Math.abs(drumVel) < 0.008) {
+          if (Math.abs(drumVel) < 0.015) {
             drumVel = 0;
           }
           drumAngle += drumVel * dt;
+        }
+
+        // Throttled broadcast while dragging or coasting
+        if (
+          props.onCrankChange &&
+          (isDragging || Math.abs(drumVel) > 0.03 || Math.abs(lastSentVel) > 0.03) &&
+          nowPerf - lastBroadcastMs > 35
+        ) {
+          lastBroadcastMs = nowPerf;
+          lastSentVel = drumVel;
+          props.onCrankChange(drumAngle, drumVel);
         }
 
         drumGroup.rotation.x = drumAngle;
@@ -735,9 +778,10 @@ export default function SphereCanvas({
             ? marbles.find((m) => m.num === props.winnerNum) ?? null
             : null;
 
-        const isActivePhysics = isRunning || Math.abs(drumVel) > 0.02;
+        // Only treat physics as actively tumbling when the drum is actually turning!
+        const isSpinning = Math.abs(drumVel) > 0.08;
 
-        // --- Marble physics ---
+        // --- Step 1: Integrate winner animation + non-winning gravity & baffles ---
         for (let i = 0; i < marbles.length; i += 1) {
           const m = marbles[i];
           m.isWinner = Boolean(winnerBody && m === winnerBody);
@@ -793,50 +837,19 @@ export default function SphereCanvas({
           // Apply gravity
           m.vel.y += GRAVITY * dt;
 
-          // Subtle random horizontal agitation when spinning hard for genuine mixing
-          if (Math.abs(drumVel) > 1.2) {
-            const agit = Math.min(4.0, Math.abs(drumVel) * 0.55);
+          // Subtle lateral agitation only when actually spinning fast for authentic mixing
+          if (isSpinning && Math.abs(drumVel) > 1.4) {
+            const agit = Math.min(3.5, Math.abs(drumVel) * 0.45);
             m.vel.x += Math.sin(nowPerf * 0.008 + i * 1.7) * agit * dt;
             m.vel.z += Math.cos(nowPerf * 0.007 + i * 2.3) * agit * dt;
           }
 
           m.pos.addScaledVector(m.vel, dt);
 
-          // Sphere inner wall containment (radius minus marble radius)
-          const maxDist = SPHERE_RADIUS - m.radius - 0.03;
-          const distSq = m.pos.lengthSq();
-          if (distSq > maxDist * maxDist) {
-            const dist = Math.sqrt(distSq);
-            TMP_NORMAL.copy(m.pos).divideScalar(dist);
-            m.pos.copy(TMP_NORMAL).multiplyScalar(maxDist);
-
-            // Wall linear velocity from drum rotation around X axis: omega = (drumVel, 0, 0)
-            const wallVelY = -drumVel * m.pos.z;
-            const wallVelZ = drumVel * m.pos.y;
-            TMP_REL_VEL.set(m.vel.x, m.vel.y - wallVelY, m.vel.z - wallVelZ);
-
-            const vn = TMP_REL_VEL.dot(TMP_NORMAL);
-            if (vn > 0) {
-              // Bounce with modest restitution
-              const restitution = isActivePhysics ? 0.36 : 0.06;
-              m.vel.addScaledVector(TMP_NORMAL, -(1 + restitution) * vn);
-            }
-
-            // Wall friction transfers drum spin into marble lift & rotation
-            const friction = isActivePhysics ? 0.14 : 0.25;
-            TMP_TANGENT.copy(TMP_REL_VEL).addScaledVector(TMP_NORMAL, -vn);
-            m.vel.addScaledVector(TMP_TANGENT, -friction);
-
-            if (isActivePhysics) {
-              TMP_AXIS.crossVectors(TMP_NORMAL, TMP_TANGENT);
-              m.angVel.addScaledVector(TMP_AXIS, 0.35);
-            }
-          }
-
-          // Interior baffle impulse collisions (lifting marbles cleanly when drum turns)
-          if (props.bafflesEnabled && Math.abs(drumVel) > 0.08) {
+          // Interior baffle impulse collisions (sign matches drumGroup.rotation.x: theta - drumAngle)
+          if (props.bafflesEnabled && isSpinning) {
             for (let b = 0; b < baffleAngles.length; b += 1) {
-              const theta = baffleAngles[b] + drumAngle;
+              const theta = baffleAngles[b] - drumAngle;
               const by = Math.sin(theta) * (SPHERE_RADIUS - 0.22);
               const bz = Math.cos(theta) * (SPHERE_RADIUS - 0.22);
               TMP_BAFFLE_LOCAL.set(m.pos.x, m.pos.y - by, m.pos.z - bz);
@@ -845,65 +858,119 @@ export default function SphereCanvas({
               if (d < hitR && Math.abs(m.pos.x) < SPHERE_RADIUS * 0.58) {
                 TMP_NORMAL.set(0, -Math.sin(theta), -Math.cos(theta)).normalize();
                 TMP_BAFFLE_VEL.set(0, -drumVel * bz, drumVel * by);
-                m.vel.lerp(TMP_BAFFLE_VEL, 0.36);
-                m.vel.addScaledVector(TMP_NORMAL, Math.abs(drumVel) * 0.42);
+                m.vel.lerp(TMP_BAFFLE_VEL, 0.34);
+                m.vel.addScaledVector(TMP_NORMAL, Math.abs(drumVel) * 0.35);
                 m.pos.addScaledVector(TMP_NORMAL, (hitR - d) * 0.45);
               }
             }
           }
+        }
 
-          // Damping — strong in idle so marbles settle with zero drift
-          const linDamp = isActivePhysics ? 0.988 : 0.84;
-          const angDamp = isActivePhysics ? 0.96 : 0.78;
+        // --- Step 2: 3 constraint-relaxation iterations (marble-marble FIRST, sphere wall SECOND) ---
+        // Resolves pile pressure stably so marbles NEVER snap-bounce off the wall in a loop.
+        for (let iter = 0; iter < 3; iter += 1) {
+          const applyImpulse = iter === 0;
+
+          // Marble-marble collisions (strictly addScaledVector, NEVER subScaledVector)
+          for (let i = 0; i < marbles.length; i += 1) {
+            const a = marbles[i];
+            if (a.isWinner && (extractProgress > 0 || showWinnerInVitrine)) continue;
+
+            for (let j = i + 1; j < marbles.length; j += 1) {
+              const b = marbles[j];
+              if (b.isWinner && (extractProgress > 0 || showWinnerInVitrine)) continue;
+
+              TMP_DIFF.subVectors(b.pos, a.pos);
+              const minDist = a.radius + b.radius + 0.004;
+              const distSq = TMP_DIFF.lengthSq();
+              if (distSq > 0.000001 && distSq < minDist * minDist) {
+                const dist = Math.sqrt(distSq);
+                TMP_NORMAL.copy(TMP_DIFF).divideScalar(dist);
+                const overlap = (minDist - dist) * 0.5;
+
+                a.pos.addScaledVector(TMP_NORMAL, -overlap);
+                b.pos.addScaledVector(TMP_NORMAL, overlap);
+
+                if (applyImpulse) {
+                  TMP_REL_VEL.subVectors(b.vel, a.vel);
+                  const vn = TMP_REL_VEL.dot(TMP_NORMAL);
+                  if (vn < -0.35) {
+                    const restitution = isSpinning ? 0.28 : 0.0;
+                    const impulse = -(1 + restitution) * vn * 0.5;
+                    a.vel.addScaledVector(TMP_NORMAL, -impulse);
+                    b.vel.addScaledVector(TMP_NORMAL, impulse);
+                  } else if (vn < 0) {
+                    // Dead-zone damping eliminates micro-jitter in resting pile
+                    const impulse = -vn * 0.5;
+                    a.vel.addScaledVector(TMP_NORMAL, -impulse);
+                    b.vel.addScaledVector(TMP_NORMAL, impulse);
+                  }
+                }
+              }
+            }
+          }
+
+          // Sphere inner-wall containment (always resolved LAST in each iteration)
+          for (let i = 0; i < marbles.length; i += 1) {
+            const m = marbles[i];
+            if (m.isWinner && (extractProgress > 0 || showWinnerInVitrine)) continue;
+
+            const maxDist = SPHERE_RADIUS - m.radius - 0.03;
+            const distSq = m.pos.lengthSq();
+            if (distSq > maxDist * maxDist) {
+              const dist = Math.sqrt(distSq);
+              TMP_NORMAL.copy(m.pos).divideScalar(dist);
+              m.pos.copy(TMP_NORMAL).multiplyScalar(maxDist);
+
+              if (applyImpulse) {
+                // Wall linear velocity from drum rotation around X axis: omega = (drumVel, 0, 0)
+                const wallVelY = -drumVel * m.pos.z;
+                const wallVelZ = drumVel * m.pos.y;
+                TMP_REL_VEL.set(m.vel.x, m.vel.y - wallVelY, m.vel.z - wallVelZ);
+
+                const vn = TMP_REL_VEL.dot(TMP_NORMAL);
+                if (vn > 0.35) {
+                  const restitution = isSpinning ? 0.25 : 0.0;
+                  m.vel.addScaledVector(TMP_NORMAL, -(1 + restitution) * vn);
+                } else if (vn > 0) {
+                  m.vel.addScaledVector(TMP_NORMAL, -vn);
+                }
+
+                // Friction transfers drum spin into marble lift & rotation
+                const friction = isSpinning ? 0.16 : 0.32;
+                TMP_TANGENT.copy(TMP_REL_VEL).addScaledVector(TMP_NORMAL, -Math.max(0, vn));
+                m.vel.addScaledVector(TMP_TANGENT, -friction);
+
+                if (isSpinning) {
+                  TMP_AXIS.crossVectors(TMP_NORMAL, TMP_TANGENT);
+                  m.angVel.addScaledVector(TMP_AXIS, 0.32);
+                }
+              }
+            }
+          }
+        }
+
+        // --- Step 3: Damping, rest snap & mesh sync ---
+        for (let i = 0; i < marbles.length; i += 1) {
+          const m = marbles[i];
+          if (m.isWinner && (extractProgress > 0 || showWinnerInVitrine)) continue;
+
+          const linDamp = isSpinning ? 0.986 : 0.84;
+          const angDamp = isSpinning ? 0.955 : 0.74;
           m.vel.multiplyScalar(Math.pow(linDamp, dt * 60));
           m.angVel.multiplyScalar(Math.pow(angDamp, dt * 60));
 
-          if (!isActivePhysics) {
-            if (m.vel.lengthSq() < 0.00018) m.vel.set(0, 0, 0);
-            if (m.angVel.lengthSq() < 0.00025) m.angVel.set(0, 0, 0);
+          if (!isSpinning) {
+            if (m.vel.lengthSq() < 0.008) m.vel.set(0, 0, 0);
+            if (m.angVel.lengthSq() < 0.01) m.angVel.set(0, 0, 0);
           }
 
           m.mesh.position.copy(m.pos);
           const angSpeed = m.angVel.length();
-          if (angSpeed > 0.004) {
+          if (angSpeed > 0.006) {
             TMP_AXIS.copy(m.angVel).divideScalar(angSpeed);
             TMP_QUAT.setFromAxisAngle(TMP_AXIS, angSpeed * dt);
             m.mesh.quaternion.premultiply(TMP_QUAT);
-          }
-        }
-
-        // --- Marble-marble elastic collisions (strictly addScaledVector, NEVER subScaledVector) ---
-        for (let i = 0; i < marbles.length; i += 1) {
-          const a = marbles[i];
-          if (a.isWinner && (extractProgress > 0 || showWinnerInVitrine)) continue;
-
-          for (let j = i + 1; j < marbles.length; j += 1) {
-            const b = marbles[j];
-            if (b.isWinner && (extractProgress > 0 || showWinnerInVitrine)) continue;
-
-            TMP_DIFF.subVectors(b.pos, a.pos);
-            const minDist = a.radius + b.radius + 0.006;
-            const distSq = TMP_DIFF.lengthSq();
-            if (distSq > 0.000001 && distSq < minDist * minDist) {
-              const dist = Math.sqrt(distSq);
-              TMP_NORMAL.copy(TMP_DIFF).divideScalar(dist);
-              const overlap = (minDist - dist) * 0.5;
-
-              a.pos.addScaledVector(TMP_NORMAL, -overlap);
-              b.pos.addScaledVector(TMP_NORMAL, overlap);
-
-              TMP_REL_VEL.subVectors(b.vel, a.vel);
-              const vn = TMP_REL_VEL.dot(TMP_NORMAL);
-              if (vn < 0) {
-                const restitution = isActivePhysics ? 0.48 : 0.05;
-                const impulse = -(1 + restitution) * vn * 0.5;
-                a.vel.addScaledVector(TMP_NORMAL, -impulse);
-                b.vel.addScaledVector(TMP_NORMAL, impulse);
-              }
-
-              a.mesh.position.copy(a.pos);
-              b.mesh.position.copy(b.pos);
-            }
           }
         }
 
