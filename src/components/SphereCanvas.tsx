@@ -59,7 +59,7 @@ const SPHERE_RADIUS = 2.25;
 const CRANK_WHEEL_X = SPHERE_RADIUS + 1.18;
 const CRANK_WHEEL_Y = 0;
 const CRANK_WHEEL_Z = 0.22;
-const GRAVITY = -13.2;
+const GRAVITY = -36.0;
 const BAFFLE_COUNT = 4;
 const AUTO_TOTAL_TURNS_RAD = 7.5 * Math.PI * 2; // 7.5 full turns before extracting the ball
 // Authentic TSEYOR palette + subtle celebratory gold
@@ -985,19 +985,21 @@ export default function SphereCanvas({
         let extractProgress = 0;
         let showWinnerInVitrine = isCompleted;
         let inAutoSpinPhase = false;
+        let inAutoSettlePause = false;
 
         if (isExtracting && props.animationStartMs !== null) {
           const syncedNow = Date.now() + props.serverTimeOffsetMs;
           const elapsed = Math.max(0, syncedNow - props.animationStartMs);
           const total = Math.max(4000, props.animationDurationMs);
-          const spinOnlyEnd = props.spinMode === 'auto' ? total * 0.43 : total * 0.06;
-          const rampDuration = total - spinOnlyEnd;
+          const spinPhaseEnd = props.spinMode === 'auto' ? total * 0.375 : 0;
+          const settlePhaseEnd = props.spinMode === 'auto' ? total * 0.465 : total * 0.05;
+          const rampDuration = total - settlePhaseEnd;
 
-          if (elapsed < spinOnlyEnd) {
+          if (elapsed < spinPhaseEnd) {
             if (isAutoRunning) {
               inAutoSpinPhase = true;
-              // Exact smooth integral totaling 7.5 full turns (47.12 rad) before dropping the ball!
-              const u = Math.max(0, Math.min(1, elapsed / Math.max(1000, spinOnlyEnd)));
+              // Exact smooth integral totaling 7.5 full turns (47.12 rad) before settling & dropping!
+              const u = Math.max(0, Math.min(1, elapsed / Math.max(1000, spinPhaseEnd)));
               const easedU = u * u * (3 - 2 * u);
               const targetAngle = AUTO_TOTAL_TURNS_RAD * easedU;
               const delta = targetAngle - prevAutoAngle;
@@ -1005,8 +1007,15 @@ export default function SphereCanvas({
               drumAngle = targetAngle;
               drumVel = THREE.MathUtils.clamp(delta / dt, -18, 18);
             }
+          } else if (elapsed < settlePhaseEnd) {
+            if (isAutoRunning) {
+              inAutoSettlePause = true;
+              drumVel = 0;
+              drumAngle = AUTO_TOTAL_TURNS_RAD;
+              prevAutoAngle = AUTO_TOTAL_TURNS_RAD;
+            }
           } else {
-            extractProgress = Math.min(1, (elapsed - spinOnlyEnd) / Math.max(1500, rampDuration));
+            extractProgress = Math.min(1, (elapsed - settlePhaseEnd) / Math.max(1500, rampDuration));
             if (extractProgress >= 1) {
               showWinnerInVitrine = true;
               if (!animationCompletedFired && props.onAnimationComplete) {
@@ -1017,7 +1026,7 @@ export default function SphereCanvas({
           }
         }
 
-        if (!inAutoSpinPhase) {
+        if (!inAutoSpinPhase && !inAutoSettlePause) {
           if (isDragging) {
             const appliedDelta = pendingDragDelta;
             pendingDragDelta = 0;
@@ -1055,7 +1064,7 @@ export default function SphereCanvas({
 
         const isSpinning = Math.abs(drumVel) > 0.08;
 
-        // --- Step 1: Winner extraction animation + non-winning gravity & interior baffles ---
+        // --- Step 1: Winner extraction animation (runs once per frame) ---
         for (let i = 0; i < marbles.length; i += 1) {
           const m = marbles[i];
           m.isWinner = Boolean(winnerBody && m === winnerBody);
@@ -1165,131 +1174,152 @@ export default function SphereCanvas({
           }
 
           m.mesh.scale.setScalar(1);
-          m.vel.y += GRAVITY * dt;
+        }
 
-          // Subtle lateral agitation in Z/depth when spinning briskly for authentic 3D mixing
-          if (isSpinning && Math.abs(drumVel) > 1.8) {
-            const agit = Math.min(3.8, Math.abs(drumVel) * 0.42);
-            m.vel.z += Math.sin(nowPerf * 0.009 + i * 1.9) * agit * dt;
-            m.vel.x += Math.cos(nowPerf * 0.007 + i * 1.3) * (agit * 0.45) * dt;
-          }
+        // --- Step 2: 2 physics sub-steps per frame for crisp -36.0 gravity & zero tunneling ---
+        const subSteps = 2;
+        const subDt = dt / subSteps;
 
-          m.pos.addScaledVector(m.vel, dt);
+        for (let step = 0; step < subSteps; step += 1) {
+          for (let i = 0; i < marbles.length; i += 1) {
+            const m = marbles[i];
+            if (m.isWinner && (extractProgress > 0 || showWinnerInVitrine)) continue;
 
-          // Interior baffles sweeping in X-Y plane (world angle = theta - drumAngle for rotation.z = -drumAngle)
-          if (props.bafflesEnabled && isSpinning) {
-            for (let b = 0; b < baffleAngles.length; b += 1) {
-              const theta = baffleAngles[b] - drumAngle;
-              const bx = Math.cos(theta) * (SPHERE_RADIUS - 0.26);
-              const by = Math.sin(theta) * (SPHERE_RADIUS - 0.26);
-              TMP_BAFFLE_LOCAL.set(m.pos.x - bx, m.pos.y - by, 0);
-              const d = TMP_BAFFLE_LOCAL.length();
-              const hitR = m.radius + 0.22;
-              if (d < hitR && Math.abs(m.pos.z) < SPHERE_RADIUS * 0.56) {
-                TMP_NORMAL.set(-Math.cos(theta), -Math.sin(theta), 0).normalize();
-                // Tangential velocity of baffle for omega = (0, 0, -drumVel): (drumVel * by, -drumVel * bx, 0)
-                TMP_BAFFLE_VEL.set(drumVel * by, -drumVel * bx, 0);
-                m.vel.lerp(TMP_BAFFLE_VEL, 0.36);
-                m.vel.addScaledVector(TMP_NORMAL, Math.abs(drumVel) * 0.32);
-                m.pos.addScaledVector(TMP_NORMAL, (hitR - d) * 0.48);
+            m.vel.y += GRAVITY * subDt;
+
+            // Subtle lateral agitation in Z/depth when spinning briskly for authentic 3D mixing
+            if (isSpinning && Math.abs(drumVel) > 1.8) {
+              const agit = Math.min(3.8, Math.abs(drumVel) * 0.42);
+              m.vel.z += Math.sin(nowPerf * 0.009 + i * 1.9) * agit * subDt;
+              m.vel.x += Math.cos(nowPerf * 0.007 + i * 1.3) * (agit * 0.45) * subDt;
+            }
+
+            m.pos.addScaledVector(m.vel, subDt);
+
+            // Interior baffles sweeping in X-Y plane (world angle = theta - drumAngle for rotation.z = -drumAngle)
+            if (props.bafflesEnabled && isSpinning) {
+              for (let b = 0; b < baffleAngles.length; b += 1) {
+                const theta = baffleAngles[b] - drumAngle;
+                const bx = Math.cos(theta) * (SPHERE_RADIUS - 0.26);
+                const by = Math.sin(theta) * (SPHERE_RADIUS - 0.26);
+                TMP_BAFFLE_LOCAL.set(m.pos.x - bx, m.pos.y - by, 0);
+                const d = TMP_BAFFLE_LOCAL.length();
+                const hitR = m.radius + 0.22;
+                if (d < hitR && Math.abs(m.pos.z) < SPHERE_RADIUS * 0.56) {
+                  TMP_NORMAL.set(-Math.cos(theta), -Math.sin(theta), 0).normalize();
+                  // Tangential velocity of baffle for omega = (0, 0, -drumVel): (drumVel * by, -drumVel * bx, 0)
+                  TMP_BAFFLE_VEL.set(drumVel * by, -drumVel * bx, 0);
+                  m.vel.lerp(TMP_BAFFLE_VEL, 0.44);
+                  m.vel.addScaledVector(TMP_NORMAL, Math.abs(drumVel) * 0.42);
+                  m.pos.addScaledVector(TMP_NORMAL, (hitR - d) * 0.48);
+                }
               }
             }
           }
-        }
 
-        // --- Step 2: 3 constraint-relaxation iterations (marble-marble FIRST, sphere wall SECOND) ---
-        for (let iter = 0; iter < 3; iter += 1) {
-          const applyImpulse = iter === 0;
+          // 3 constraint-relaxation iterations (marble-marble FIRST, sphere wall SECOND)
+          for (let iter = 0; iter < 3; iter += 1) {
+            const applyImpulse = iter === 0;
 
-          for (let i = 0; i < marbles.length; i += 1) {
-            const a = marbles[i];
-            if (a.isWinner && (extractProgress > 0 || showWinnerInVitrine)) continue;
+            for (let i = 0; i < marbles.length; i += 1) {
+              const a = marbles[i];
+              if (a.isWinner && (extractProgress > 0 || showWinnerInVitrine)) continue;
 
-            for (let j = i + 1; j < marbles.length; j += 1) {
-              const b = marbles[j];
-              if (b.isWinner && (extractProgress > 0 || showWinnerInVitrine)) continue;
+              for (let j = i + 1; j < marbles.length; j += 1) {
+                const b = marbles[j];
+                if (b.isWinner && (extractProgress > 0 || showWinnerInVitrine)) continue;
 
-              TMP_DIFF.subVectors(b.pos, a.pos);
-              const minDist = a.radius + b.radius + 0.004;
-              const distSq = TMP_DIFF.lengthSq();
-              if (distSq > 0.000001 && distSq < minDist * minDist) {
+                TMP_DIFF.subVectors(b.pos, a.pos);
+                const minDist = a.radius + b.radius + 0.004;
+                const distSq = TMP_DIFF.lengthSq();
+                if (distSq > 0.000001 && distSq < minDist * minDist) {
+                  const dist = Math.sqrt(distSq);
+                  TMP_NORMAL.copy(TMP_DIFF).divideScalar(dist);
+                  const overlap = (minDist - dist) * 0.5;
+
+                  a.pos.addScaledVector(TMP_NORMAL, -overlap);
+                  b.pos.addScaledVector(TMP_NORMAL, overlap);
+
+                  if (applyImpulse) {
+                    TMP_REL_VEL.subVectors(b.vel, a.vel);
+                    const vn = TMP_REL_VEL.dot(TMP_NORMAL);
+                    if (vn < -0.35) {
+                      const restitution = isSpinning ? 0.28 : 0.0;
+                      const impulse = -(1 + restitution) * vn * 0.5;
+                      a.vel.addScaledVector(TMP_NORMAL, -impulse);
+                      b.vel.addScaledVector(TMP_NORMAL, impulse);
+                    } else if (vn < 0) {
+                      const impulse = -vn * 0.5;
+                      a.vel.addScaledVector(TMP_NORMAL, -impulse);
+                      b.vel.addScaledVector(TMP_NORMAL, impulse);
+                    }
+                  }
+                }
+              }
+            }
+
+            for (let i = 0; i < marbles.length; i += 1) {
+              const m = marbles[i];
+              if (m.isWinner && (extractProgress > 0 || showWinnerInVitrine)) continue;
+
+              const maxDist = SPHERE_RADIUS - m.radius - 0.03;
+              const distSq = m.pos.lengthSq();
+              if (distSq > maxDist * maxDist) {
                 const dist = Math.sqrt(distSq);
-                TMP_NORMAL.copy(TMP_DIFF).divideScalar(dist);
-                const overlap = (minDist - dist) * 0.5;
-
-                a.pos.addScaledVector(TMP_NORMAL, -overlap);
-                b.pos.addScaledVector(TMP_NORMAL, overlap);
+                TMP_NORMAL.copy(m.pos).divideScalar(dist);
+                m.pos.copy(TMP_NORMAL).multiplyScalar(maxDist);
 
                 if (applyImpulse) {
-                  TMP_REL_VEL.subVectors(b.vel, a.vel);
+                  // Wall velocity for Z-axis rotation omega = (0, 0, -drumVel): (drumVel * y, -drumVel * x, 0)
+                  const wallVelX = drumVel * m.pos.y;
+                  const wallVelY = -drumVel * m.pos.x;
+                  TMP_REL_VEL.set(m.vel.x - wallVelX, m.vel.y - wallVelY, m.vel.z);
+
                   const vn = TMP_REL_VEL.dot(TMP_NORMAL);
-                  if (vn < -0.35) {
-                    const restitution = isSpinning ? 0.28 : 0.0;
-                    const impulse = -(1 + restitution) * vn * 0.5;
-                    a.vel.addScaledVector(TMP_NORMAL, -impulse);
-                    b.vel.addScaledVector(TMP_NORMAL, impulse);
-                  } else if (vn < 0) {
-                    const impulse = -vn * 0.5;
-                    a.vel.addScaledVector(TMP_NORMAL, -impulse);
-                    b.vel.addScaledVector(TMP_NORMAL, impulse);
+                  if (vn > 0.35) {
+                    const restitution = isSpinning ? 0.24 : 0.0;
+                    m.vel.addScaledVector(TMP_NORMAL, -(1 + restitution) * vn);
+                  } else if (vn > 0) {
+                    m.vel.addScaledVector(TMP_NORMAL, -vn);
+                  }
+
+                  const friction = isSpinning ? 0.18 : 0.32;
+                  TMP_TANGENT.copy(TMP_REL_VEL).addScaledVector(TMP_NORMAL, -Math.max(0, vn));
+                  m.vel.addScaledVector(TMP_TANGENT, -friction);
+
+                  if (isSpinning) {
+                    TMP_AXIS.crossVectors(TMP_NORMAL, TMP_TANGENT);
+                    m.angVel.addScaledVector(TMP_AXIS, 0.36);
                   }
                 }
               }
             }
           }
 
+          // Damping & rest snap per sub-step
+          const linDamp = isSpinning ? 0.996 : 0.8;
+          const angDamp = isSpinning ? 0.975 : 0.72;
+          const linFactor = Math.pow(linDamp, subDt * 60);
+          const angFactor = Math.pow(angDamp, subDt * 60);
+
           for (let i = 0; i < marbles.length; i += 1) {
             const m = marbles[i];
             if (m.isWinner && (extractProgress > 0 || showWinnerInVitrine)) continue;
 
-            const maxDist = SPHERE_RADIUS - m.radius - 0.03;
-            const distSq = m.pos.lengthSq();
-            if (distSq > maxDist * maxDist) {
-              const dist = Math.sqrt(distSq);
-              TMP_NORMAL.copy(m.pos).divideScalar(dist);
-              m.pos.copy(TMP_NORMAL).multiplyScalar(maxDist);
+            m.vel.multiplyScalar(linFactor);
+            m.angVel.multiplyScalar(angFactor);
 
-              if (applyImpulse) {
-                // Wall velocity for Z-axis rotation omega = (0, 0, -drumVel): (drumVel * y, -drumVel * x, 0)
-                const wallVelX = drumVel * m.pos.y;
-                const wallVelY = -drumVel * m.pos.x;
-                TMP_REL_VEL.set(m.vel.x - wallVelX, m.vel.y - wallVelY, m.vel.z);
-
-                const vn = TMP_REL_VEL.dot(TMP_NORMAL);
-                if (vn > 0.35) {
-                  const restitution = isSpinning ? 0.24 : 0.0;
-                  m.vel.addScaledVector(TMP_NORMAL, -(1 + restitution) * vn);
-                } else if (vn > 0) {
-                  m.vel.addScaledVector(TMP_NORMAL, -vn);
-                }
-
-                const friction = isSpinning ? 0.18 : 0.32;
-                TMP_TANGENT.copy(TMP_REL_VEL).addScaledVector(TMP_NORMAL, -Math.max(0, vn));
-                m.vel.addScaledVector(TMP_TANGENT, -friction);
-
-                if (isSpinning) {
-                  TMP_AXIS.crossVectors(TMP_NORMAL, TMP_TANGENT);
-                  m.angVel.addScaledVector(TMP_AXIS, 0.36);
-                }
-              }
+            if (!isSpinning) {
+              if (m.vel.lengthSq() < 0.01) m.vel.set(0, 0, 0);
+              if (m.angVel.lengthSq() < 0.012) m.angVel.set(0, 0, 0);
             }
           }
         }
 
-        // --- Step 3: Damping, rest snap & mesh sync ---
+        // --- Step 3: Mesh sync for non-winning marbles ---
         for (let i = 0; i < marbles.length; i += 1) {
           const m = marbles[i];
           if (m.isWinner && (extractProgress > 0 || showWinnerInVitrine)) continue;
-
-          const linDamp = isSpinning ? 0.986 : 0.84;
-          const angDamp = isSpinning ? 0.955 : 0.74;
-          m.vel.multiplyScalar(Math.pow(linDamp, dt * 60));
-          m.angVel.multiplyScalar(Math.pow(angDamp, dt * 60));
-
-          if (!isSpinning) {
-            if (m.vel.lengthSq() < 0.008) m.vel.set(0, 0, 0);
-            if (m.angVel.lengthSq() < 0.01) m.angVel.set(0, 0, 0);
-          }
 
           m.mesh.position.copy(m.pos);
           const angSpeed = m.angVel.length();
