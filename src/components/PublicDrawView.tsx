@@ -130,7 +130,7 @@ export default function PublicDrawView({ embed = false }: PublicDrawViewProps) {
         if (keepSelection && prev && data.draws.some((d) => d.id === prev)) {
           return prev;
         }
-        return data.draws[0]?.id ?? null;
+        return null;
       });
     } finally {
       setLoading(false);
@@ -205,7 +205,7 @@ export default function PublicDrawView({ embed = false }: PublicDrawViewProps) {
     if (payload.activeDraw && selectedDrawId === payload.activeDraw.id) {
       return payload.activeDraw;
     }
-    return payload.draws.find((d) => d.id === selectedDrawId) ?? payload.activeDraw ?? payload.draws[0] ?? null;
+    return payload.draws.find((d) => d.id === selectedDrawId) ?? payload.activeDraw ?? null;
   }, [payload, selectedDrawId]);
 
   const effectiveWinnerNum =

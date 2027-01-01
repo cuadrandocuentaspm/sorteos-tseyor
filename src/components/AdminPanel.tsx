@@ -164,7 +164,7 @@ export default function AdminPanel() {
       setSelectedDrawId((prev) => {
         if (data.runningDraw) return data.runningDraw.id;
         if (keepSelection && prev && data.draws.some((d) => d.id === prev)) return prev;
-        return data.draws.find((d) => !d.deleted_at)?.id ?? data.draws[0]?.id ?? null;
+        return null;
       });
     },
     []

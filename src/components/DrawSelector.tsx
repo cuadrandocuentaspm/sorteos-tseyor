@@ -1,7 +1,7 @@
 'use client';
 
 import { Calendar, Radio, Sparkles } from 'lucide-react';
-import { formatShortDateEs } from '@/lib/time';
+import { formatDateTimeEs } from '@/lib/time';
 import type { DrawStatus } from '@/lib/types';
 
 export interface SelectableDrawItem {
@@ -20,7 +20,7 @@ interface DrawSelectorProps {
   draws: SelectableDrawItem[];
   activeDraw?: SelectableDrawItem | null;
   selectedDrawId: string | null;
-  onSelectDraw: (drawId: string) => void;
+  onSelectDraw: (drawId: string | null) => void;
   availableYears: number[];
   selectedYear: number;
   onSelectYear: (year: number) => void;
@@ -83,7 +83,7 @@ export default function DrawSelector({
         <select
           value={selectedDrawId ?? ''}
           onChange={(e) => {
-            if (e.target.value) onSelectDraw(e.target.value);
+            onSelectDraw(e.target.value || null);
           }}
           aria-label="Seleccionar sorteo"
           className="min-w-0 flex-1 rounded-xl border border-white/10 bg-slate-950/75 px-3 py-2 text-sm text-slate-100 outline-none transition focus:border-sky-400/60"
@@ -91,26 +91,29 @@ export default function DrawSelector({
           {options.length === 0 ? (
             <option value="">Sin sorteos registrados en {selectedYear}</option>
           ) : (
-            options.map((d) => {
-              const title = d.title || `Sorteo ${d.min_num}–${d.max_num}`;
-              const winnerPart =
-                d.winner_num !== null && (d.status === 'completed' || d.status === 'closed')
-                  ? ` · Bola ${d.winner_num}`
-                  : '';
-              const statusPart =
-                d.status === 'running'
-                  ? ' · EN DIRECTO'
-                  : showStatusLabels
-                  ? ` · ${getStatusBadge(d.status, d.deleted_at).label}`
-                  : '';
-              return (
-                <option key={d.id} value={d.id}>
-                  {title}
-                  {winnerPart}
-                  {statusPart} ({formatShortDateEs(d.created_at)})
-                </option>
-              );
-            })
+            <>
+              <option value="">Bombo listo (sin sorteo seleccionado)</option>
+              {options.map((d) => {
+                const title = d.title || `Sorteo ${d.min_num}–${d.max_num}`;
+                const winnerPart =
+                  d.winner_num !== null && (d.status === 'completed' || d.status === 'closed')
+                    ? ` · Bola ${d.winner_num}`
+                    : '';
+                const statusPart =
+                  d.status === 'running'
+                    ? ' · EN DIRECTO'
+                    : showStatusLabels
+                    ? ` · ${getStatusBadge(d.status, d.deleted_at).label}`
+                    : '';
+                return (
+                  <option key={d.id} value={d.id}>
+                    {title}
+                    {winnerPart}
+                    {statusPart} ({formatDateTimeEs(d.created_at)})
+                  </option>
+                );
+              })}
+            </>
           )}
         </select>
       </div>
