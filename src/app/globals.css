@@ -116,6 +116,11 @@ body {
   border-color: rgba(2, 132, 199, 0.25) !important;
 }
 
+[data-theme="light"] .winner-result-card {
+  background: linear-gradient(135deg, #ffffff 0%, #f0f9ff 55%, #e0f2fe 100%) !important;
+  border-color: rgba(2, 132, 199, 0.35) !important;
+}
+
 @keyframes pulseRing {
   0%, 100% {
     transform: scale(1);

@@ -287,7 +287,7 @@ export default function PublicDrawView({ embed = false }: PublicDrawViewProps) {
 
       {/* Result card */}
       {currentDraw && (currentDraw.status === 'completed' || currentDraw.status === 'closed') && currentDraw.winner_num !== null && (
-        <div className="mt-4 flex flex-col items-center justify-between gap-4 rounded-3xl border border-sky-400/30 bg-gradient-to-br from-sky-500/18 via-slate-900/80 to-blue-950/75 p-5 shadow-xl sm:flex-row">
+        <div className="winner-result-card mt-4 flex flex-col items-center justify-between gap-4 rounded-3xl border border-sky-400/30 bg-gradient-to-br from-sky-500/18 via-slate-900/80 to-blue-950/75 p-5 shadow-xl sm:flex-row">
           <div className="flex items-center gap-4">
             <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-full border-4 border-sky-400 bg-slate-50 text-2xl font-black text-slate-900 shadow-[0_0_25px_rgba(56,189,248,0.45)] sm:h-20 sm:w-20 sm:text-3xl">
               {currentDraw.winner_num}

@@ -1226,10 +1226,18 @@ export default function AdminPanel() {
                       log.event_type !== 'draw_stopped' &&
                       linkedDraw?.status !== 'stopped';
 
-                    const reason =
+                    const reasonRaw =
                       typeof details.reason === 'string' && details.reason.trim().length > 0
                         ? details.reason.trim()
                         : null;
+                    const reason =
+                      reasonRaw === 'auto_timeout'
+                        ? 'Tiempo de inactividad agotado'
+                        : reasonRaw === 'manual'
+                        ? 'Cierre manual'
+                        : reasonRaw === 'stopped'
+                        ? 'Sorteo detenido'
+                        : reasonRaw;
 
                     const configParts: string[] = [];
                     if (dMin !== null && dMax !== null) configParts.push(`Rango ${dMin}–${dMax}`);
