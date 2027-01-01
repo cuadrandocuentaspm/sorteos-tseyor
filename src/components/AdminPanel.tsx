@@ -56,6 +56,31 @@ type ModalMode =
   | { kind: 'delete'; step: 1 | 2; draw: DrawRow }
   | null;
 
+const AUDIT_EVENT_LABELS: Record<string, { label: string; cls: string }> = {
+  draw_created: { label: 'Borrador creado', cls: 'border-indigo-400/35 bg-indigo-500/15 text-indigo-200' },
+  draw_started: { label: 'Sorteo iniciado', cls: 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200' },
+  draw_extracting: { label: 'Extracción iniciada', cls: 'border-sky-400/35 bg-sky-500/15 text-sky-200' },
+  draw_finalized: { label: 'Ganador obtenido', cls: 'border-sky-400/40 bg-sky-500/20 text-sky-100' },
+  draw_closed_manual: { label: 'Sorteo cerrado', cls: 'border-slate-500/35 bg-slate-700/40 text-slate-200' },
+  draw_closed_auto: { label: 'Cierre automático', cls: 'border-slate-500/35 bg-slate-700/40 text-slate-300' },
+  draw_stopped: { label: 'Sorteo detenido', cls: 'border-amber-400/40 bg-amber-500/15 text-amber-200' },
+  draw_deleted: { label: 'Sorteo eliminado', cls: 'border-rose-400/40 bg-rose-500/15 text-rose-200' },
+  admin_login: { label: 'Acceso moderador', cls: 'border-white/15 bg-slate-800/70 text-slate-300' },
+  admin_logout: { label: 'Salida moderador', cls: 'border-white/15 bg-slate-800/70 text-slate-400' },
+  admin_login_failed: { label: 'Acceso fallido', cls: 'border-rose-400/35 bg-rose-500/15 text-rose-200' },
+  export_downloaded: { label: 'Exportación descargada', cls: 'border-cyan-400/35 bg-cyan-500/15 text-cyan-200' },
+};
+
+const DRAW_AUDIT_EVENTS = new Set([
+  'draw_created',
+  'draw_started',
+  'draw_finalized',
+  'draw_closed_manual',
+  'draw_closed_auto',
+  'draw_stopped',
+  'draw_deleted',
+]);
+
 export default function AdminPanel() {
   const [session, setSession] = useState<SessionInfo | null>(null);
   const [loginName, setLoginName] = useState('');
@@ -70,6 +95,7 @@ export default function AdminPanel() {
   const [moderators, setModerators] = useState<ConnectedModerator[]>([]);
   const [remoteCrank, setRemoteCrank] = useState<RemoteCrankState | null>(null);
   const [activeTab, setActiveTab] = useState<'history' | 'audit'>('history');
+  const [auditFilter, setAuditFilter] = useState<'draws' | 'all'>('draws');
 
   // New draw form (no-repeat OFF by default, manual mode by default)
   const [title, setTitle] = useState('');
@@ -245,6 +271,23 @@ export default function AdminPanel() {
     }
     return payload.draws.find((d) => d.id === selectedDrawId) ?? payload.runningDraw ?? null;
   }, [payload, selectedDrawId]);
+
+  const drawsById = useMemo(() => {
+    const map = new Map<string, DrawRow>();
+    for (const d of payload?.draws ?? []) {
+      map.set(d.id, d);
+    }
+    if (payload?.runningDraw) {
+      map.set(payload.runningDraw.id, payload.runningDraw);
+    }
+    return map;
+  }, [payload?.draws, payload?.runningDraw]);
+
+  const filteredAuditLogs = useMemo(() => {
+    const logs = payload?.auditLogs ?? [];
+    if (auditFilter === 'all') return logs;
+    return logs.filter((l) => DRAW_AUDIT_EVENTS.has(l.event_type));
+  }, [payload?.auditLogs, auditFilter]);
 
   const handleCrankBroadcast = useCallback(
     (angle: number, velocity: number) => {
@@ -1046,36 +1089,182 @@ export default function AdminPanel() {
             </table>
           </div>
         ) : (
-          <div className="max-h-[420px] space-y-2 overflow-y-auto pr-1">
-            {(payload?.auditLogs ?? []).map((log) => (
-              <div
-                key={log.id}
-                className="rounded-xl border border-white/8 bg-slate-950/60 px-3.5 py-2.5 text-xs"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-bold text-sky-300">{log.event_type}</span>
-                  <span className="text-[11px] text-slate-400">
-                    {formatDateTimeEs(log.created_at)}
-                  </span>
-                </div>
-                <p className="mt-0.5 text-slate-200">
-                  Actor: <span className="font-semibold">{log.actor_name || 'Sistema'}</span>
-                  {log.draw_id ? (
-                    <span className="ml-2 text-slate-400">ID: {log.draw_id.slice(0, 8)}</span>
-                  ) : null}
-                </p>
-                {log.details && Object.keys(log.details).length > 0 && (
-                  <pre className="mt-1.5 overflow-x-auto rounded-lg bg-slate-900/90 p-2 text-[10px] text-slate-300">
-                    {JSON.stringify(log.details, null, 2)}
-                  </pre>
-                )}
-              </div>
-            ))}
-            {(payload?.auditLogs.length ?? 0) === 0 && (
-              <p className="py-6 text-center text-sm text-slate-400">
-                Sin eventos de auditoría en {selectedYear}.
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs text-slate-400">
+                Resumen legible de cada sorteo (la exportación JSON/CSV incluye el detalle completo).
               </p>
-            )}
+              <div className="inline-flex rounded-xl border border-white/10 bg-slate-950/70 p-0.5 text-[11px] font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setAuditFilter('draws')}
+                  className={`rounded-lg px-2.5 py-1 transition ${
+                    auditFilter === 'draws'
+                      ? 'bg-sky-500/25 text-sky-100'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Solo sorteos
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAuditFilter('all')}
+                  className={`rounded-lg px-2.5 py-1 transition ${
+                    auditFilter === 'all'
+                      ? 'bg-sky-500/25 text-sky-100'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  Todos los eventos
+                </button>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[680px] text-left text-xs">
+                <thead>
+                  <tr className="border-b border-white/10 text-slate-400">
+                    <th className="py-2 pr-3 font-semibold">Fecha</th>
+                    <th className="py-2 pr-3 font-semibold">Acción</th>
+                    <th className="py-2 pr-3 font-semibold">Configuración</th>
+                    <th className="py-2 pr-3 font-semibold">Moderador</th>
+                    <th className="py-2 text-right font-semibold">Ganador</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/8">
+                  {filteredAuditLogs.map((log) => {
+                    const meta = AUDIT_EVENT_LABELS[log.event_type] ?? {
+                      label: log.event_type,
+                      cls: 'border-white/15 bg-slate-800/70 text-slate-200',
+                    };
+                    const details = (log.details ?? {}) as Record<string, unknown>;
+                    const snapshot =
+                      details.snapshot && typeof details.snapshot === 'object'
+                        ? (details.snapshot as Record<string, unknown>)
+                        : null;
+                    const linkedDraw = log.draw_id ? drawsById.get(log.draw_id) : undefined;
+
+                    const dTitle =
+                      linkedDraw?.title ??
+                      (typeof snapshot?.title === 'string'
+                        ? snapshot.title
+                        : typeof details.title === 'string'
+                        ? details.title
+                        : null);
+
+                    const dMin =
+                      linkedDraw?.min_num ??
+                      (typeof snapshot?.min_num === 'number'
+                        ? snapshot.min_num
+                        : typeof details.minNum === 'number'
+                        ? details.minNum
+                        : null);
+
+                    const dMax =
+                      linkedDraw?.max_num ??
+                      (typeof snapshot?.max_num === 'number'
+                        ? snapshot.max_num
+                        : typeof details.maxNum === 'number'
+                        ? details.maxNum
+                        : null);
+
+                    const dPool =
+                      linkedDraw?.pool_size ??
+                      (typeof snapshot?.pool_size === 'number'
+                        ? snapshot.pool_size
+                        : typeof details.poolSize === 'number'
+                        ? details.poolSize
+                        : null);
+
+                    const dSpin =
+                      linkedDraw?.spin_mode ??
+                      (typeof snapshot?.spin_mode === 'string'
+                        ? snapshot.spin_mode
+                        : typeof details.spinMode === 'string'
+                        ? details.spinMode
+                        : null);
+
+                    const rawExcluded =
+                      linkedDraw?.excluded_numbers ??
+                      (Array.isArray(snapshot?.excluded_numbers)
+                        ? snapshot.excluded_numbers
+                        : Array.isArray(details.excludedNumbers)
+                        ? details.excludedNumbers
+                        : []);
+                    const exclCount = Array.isArray(rawExcluded) ? rawExcluded.length : 0;
+
+                    const rawWinner =
+                      typeof details.winnerNum === 'number'
+                        ? details.winnerNum
+                        : typeof snapshot?.winner_num === 'number'
+                        ? snapshot.winner_num
+                        : linkedDraw?.winner_num ?? null;
+                    const showWinner =
+                      rawWinner !== null &&
+                      log.event_type !== 'draw_stopped' &&
+                      linkedDraw?.status !== 'stopped';
+
+                    const reason =
+                      typeof details.reason === 'string' && details.reason.trim().length > 0
+                        ? details.reason.trim()
+                        : null;
+
+                    const configParts: string[] = [];
+                    if (dMin !== null && dMax !== null) configParts.push(`Rango ${dMin}–${dMax}`);
+                    if (dPool !== null) configParts.push(`${dPool} bolas`);
+                    if (dSpin) configParts.push(dSpin === 'manual' ? 'Manual' : 'Automático');
+                    if (exclCount > 0) configParts.push(`${exclCount} excl.`);
+
+                    return (
+                      <tr key={log.id} className="align-top">
+                        <td className="whitespace-nowrap py-3 pr-3 text-[11px] text-slate-300">
+                          {formatDateTimeEs(log.created_at)}
+                        </td>
+                        <td className="py-3 pr-3">
+                          <span
+                            className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold ${meta.cls}`}
+                          >
+                            {meta.label}
+                          </span>
+                          {reason && (
+                            <p className="mt-1 text-[11px] text-slate-400">Motivo: {reason}</p>
+                          )}
+                        </td>
+                        <td className="py-3 pr-3 text-[11px] text-slate-200">
+                          {dTitle && <p className="font-semibold text-white">{dTitle}</p>}
+                          {configParts.length > 0 ? (
+                            <p className="text-slate-300">{configParts.join(' · ')}</p>
+                          ) : (
+                            <p className="text-slate-500">—</p>
+                          )}
+                        </td>
+                        <td className="py-3 pr-3 font-medium text-slate-200">
+                          {log.actor_name || 'Sistema'}
+                        </td>
+                        <td className="py-3 text-right">
+                          {showWinner ? (
+                            <span className="inline-flex h-8 min-w-8 items-center justify-center rounded-full border-2 border-sky-400/75 bg-slate-50 px-2 text-xs font-extrabold text-slate-900">
+                              {rawWinner}
+                            </span>
+                          ) : (
+                            <span className="text-slate-500">—</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {filteredAuditLogs.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="py-6 text-center text-sm text-slate-400">
+                        {auditFilter === 'draws'
+                          ? `Sin eventos de sorteos registrados en ${selectedYear}.`
+                          : `Sin eventos de auditoría en ${selectedYear}.`}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
       </section>
