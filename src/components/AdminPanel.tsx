@@ -773,6 +773,7 @@ export default function AdminPanel() {
           selectedYear={selectedYear}
           onSelectYear={(yr) => setSelectedYear(yr)}
           showStatusLabels
+          loading={payload === null}
         />
       </div>
 

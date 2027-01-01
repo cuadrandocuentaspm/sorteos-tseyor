@@ -459,6 +459,7 @@ export default function PublicDrawView({ embed = false }: PublicDrawViewProps) {
           availableYears={payload?.availableYears ?? [selectedYear]}
           selectedYear={selectedYear}
           onSelectYear={(yr) => setSelectedYear(yr)}
+          loading={loading || payload === null}
         />
       </div>
 

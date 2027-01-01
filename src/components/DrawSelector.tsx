@@ -25,6 +25,7 @@ interface DrawSelectorProps {
   selectedYear: number;
   onSelectYear: (year: number) => void;
   showStatusLabels?: boolean;
+  loading?: boolean;
 }
 
 function getStatusBadge(status: DrawStatus, deletedAt?: string | null) {
@@ -52,6 +53,7 @@ export default function DrawSelector({
   selectedYear,
   onSelectYear,
   showStatusLabels = false,
+  loading = false,
 }: DrawSelectorProps) {
   const options = activeDraw
     ? [activeDraw, ...draws.filter((d) => d.id !== activeDraw.id)]
@@ -89,7 +91,9 @@ export default function DrawSelector({
           className="min-w-0 flex-1 rounded-xl border border-white/10 bg-slate-950/75 px-3 py-2 text-sm text-slate-100 outline-none transition focus:border-sky-400/60"
         >
           {options.length === 0 ? (
-            <option value="">Sin sorteos registrados en {selectedYear}</option>
+            <option value="">
+              {loading ? 'Cargando sorteos…' : `Sin sorteos registrados en ${selectedYear}`}
+            </option>
           ) : (
             <>
               <option value="">Bombo listo (sin sorteo seleccionado)</option>
