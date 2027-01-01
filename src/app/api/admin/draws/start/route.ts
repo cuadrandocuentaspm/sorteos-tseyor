@@ -6,7 +6,8 @@ import { computeExcludedNumbers } from '@/lib/draws-service';
 import { recordMetric } from '@/lib/metrics';
 import { pickEligibleWinner } from '@/lib/rng';
 import { broadcastDrawEvent, getSupabaseAdmin } from '@/lib/supabase-admin';
-import { getYearInTimezone } from '@/lib/time';
+import { getAppTimezone } from '@/lib/env';
+import { getYearInTimezone, isValidIanaTimezone } from '@/lib/time';
 import { startDrawSchema } from '@/lib/validation';
 import type { DrawRow } from '@/lib/types';
 
@@ -66,6 +67,9 @@ export async function POST(request: Request) {
 
   const input = parsed.data;
   const actorName = input.actorName;
+  const effectiveTimezone = isValidIanaTimezone(input.clientTimezone)
+    ? input.clientTimezone
+    : getAppTimezone();
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
 
@@ -163,7 +167,7 @@ export async function POST(request: Request) {
       .from('draws')
       .insert({
         title: input.title || null,
-        draw_year: getYearInTimezone(),
+        draw_year: getYearInTimezone(new Date(nowMs), effectiveTimezone),
         min_num: input.minNum,
         max_num: input.maxNum,
         pool_size: winnerResult.poolSize,
@@ -248,6 +252,7 @@ export async function POST(request: Request) {
       spinMode: targetDraw.spin_mode,
       bafflesEnabled: targetDraw.baffles_enabled,
       rngMethod: 'node:crypto.randomInt',
+      clientTimezone: effectiveTimezone,
     },
   });
 

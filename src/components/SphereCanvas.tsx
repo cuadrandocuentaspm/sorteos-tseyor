@@ -135,19 +135,58 @@ function createMarbleTexture(num: number): THREE.CanvasTexture {
   return texture;
 }
 
+interface ConfettiParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  color: string;
+  rotation: number;
+  vRot: number;
+  alpha: number;
+}
+
+const CONFETTI_COLORS = ['#38bdf8', '#fbbf24', '#ffffff', '#34d399', '#60a5fa', '#fde047'];
+
+// Precompute cumulative arc lengths along zigzag for organic gravity-accelerated rolling
+const ZIGZAG_SEG_LENGTHS: number[] = [];
+let ZIGZAG_TOTAL_LENGTH = 0;
+for (let i = 0; i < ZIGZAG_WAYPOINTS.length - 1; i += 1) {
+  const len = ZIGZAG_WAYPOINTS[i].distanceTo(ZIGZAG_WAYPOINTS[i + 1]);
+  ZIGZAG_SEG_LENGTHS.push(len);
+  ZIGZAG_TOTAL_LENGTH += len;
+}
+
 function sampleZigzagPath(t: number, out: THREE.Vector3): void {
   const clamped = Math.max(0, Math.min(1, t));
-  const segments = ZIGZAG_WAYPOINTS.length - 1;
-  const scaled = clamped * segments;
-  const idx = Math.min(segments - 1, Math.floor(scaled));
-  const localT = scaled - idx;
-  // Ease slightly through turns for natural rolling momentum
-  const smoothT = localT < 0.5 ? 2 * localT * localT : 1 - Math.pow(-2 * localT + 2, 2) / 2;
-  out.lerpVectors(ZIGZAG_WAYPOINTS[idx], ZIGZAG_WAYPOINTS[idx + 1], smoothT);
+  // Subtle organic curve: gravity accelerates down the chute then eases to a soft stop in the cradle
+  const overallDist = clamped * ZIGZAG_TOTAL_LENGTH;
+  let accum = 0;
+  let idx = 0;
+  for (let i = 0; i < ZIGZAG_SEG_LENGTHS.length; i += 1) {
+    if (accum + ZIGZAG_SEG_LENGTHS[i] >= overallDist || i === ZIGZAG_SEG_LENGTHS.length - 1) {
+      idx = i;
+      break;
+    }
+    accum += ZIGZAG_SEG_LENGTHS[i];
+  }
+  const segLen = Math.max(0.0001, ZIGZAG_SEG_LENGTHS[idx]);
+  const rawLocal = Math.max(0, Math.min(1, (overallDist - accum) / segLen));
 
-  // Subtle vertical hop when turning corners (except at final cradle)
-  if (idx >= 1 && idx < segments - 1) {
-    const hop = Math.sin(localT * Math.PI) * 0.08;
+  // Gravity-style easing per slope with gentle cushioning at corner bumpers
+  const isFinal = idx === ZIGZAG_SEG_LENGTHS.length - 1;
+  const easedLocal = isFinal
+    ? 1 - Math.pow(1 - rawLocal, 2.2) // decelerates naturally into cradle
+    : rawLocal < 0.82
+    ? Math.pow(rawLocal / 0.82, 1.35) * 0.86
+    : 0.86 + ((rawLocal - 0.82) / 0.18) * 0.14;
+
+  out.lerpVectors(ZIGZAG_WAYPOINTS[idx], ZIGZAG_WAYPOINTS[idx + 1], easedLocal);
+
+  // Subtle organic hop right after each corner bumper deflection
+  if (idx >= 1 && !isFinal) {
+    const hop = Math.sin(rawLocal * Math.PI) * 0.065;
     out.y += hop;
   }
 }
@@ -171,8 +210,86 @@ export default function SphereCanvas({
   showTutorialHint = true,
 }: SphereCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const confettiCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const crankHintElRef = useRef<HTMLDivElement | null>(null);
+  const confettiParticlesRef = useRef<ConfettiParticle[]>([]);
+  const confettiRafRef = useRef<number>(0);
+  const lastConfettiDrawRef = useRef<string | null>(null);
   const [webglFailed, setWebglFailed] = useState(false);
   const [hasDragged, setHasDragged] = useState(false);
+
+  const launchConfetti = () => {
+    const canvas = confettiCanvasRef.current;
+    if (!canvas) return;
+    const width = canvas.clientWidth || canvas.width || 600;
+    const height = canvas.clientHeight || canvas.height || 460;
+    canvas.width = width;
+    canvas.height = height;
+
+    const originX = width * 0.5;
+    const originY = height * 0.72;
+    const particles: ConfettiParticle[] = [];
+    for (let i = 0; i < 95; i += 1) {
+      const angle = -Math.PI * 0.5 + (Math.random() - 0.5) * Math.PI * 1.1;
+      const speed = 3.2 + Math.random() * 6.8;
+      particles.push({
+        x: originX + (Math.random() - 0.5) * 40,
+        y: originY + (Math.random() - 0.5) * 16,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 1.5,
+        size: 5 + Math.random() * 6,
+        color: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
+        rotation: Math.random() * Math.PI * 2,
+        vRot: (Math.random() - 0.5) * 0.25,
+        alpha: 1,
+      });
+    }
+    confettiParticlesRef.current = particles;
+
+    cancelAnimationFrame(confettiRafRef.current);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const started = performance.now();
+    const step = (now: number) => {
+      const elapsed = now - started;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      let alive = 0;
+      for (let i = 0; i < confettiParticlesRef.current.length; i += 1) {
+        const p = confettiParticlesRef.current[i];
+        p.vy += 0.14;
+        p.vx *= 0.985;
+        p.x += p.vx;
+        p.y += p.vy;
+        p.rotation += p.vRot;
+        if (elapsed > 1900) {
+          p.alpha = Math.max(0, 1 - (elapsed - 1900) / 1400);
+        }
+        if (p.alpha > 0.02 && p.y < canvas.height + 24) {
+          alive += 1;
+          ctx.save();
+          ctx.globalAlpha = p.alpha;
+          ctx.translate(p.x, p.y);
+          ctx.rotate(p.rotation);
+          ctx.fillStyle = p.color;
+          ctx.fillRect(-p.size * 0.5, -p.size * 0.28, p.size, p.size * 0.56);
+          ctx.restore();
+        }
+      }
+
+      if (alive > 0 && elapsed < 3400) {
+        confettiRafRef.current = requestAnimationFrame(step);
+      } else {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+      }
+    };
+    confettiRafRef.current = requestAnimationFrame(step);
+  };
+
+  useEffect(() => {
+    return () => cancelAnimationFrame(confettiRafRef.current);
+  }, []);
 
   const eligibleNumbers = useMemo(() => {
     const excludedSet = new Set(excludedNumbers);
@@ -462,23 +579,39 @@ export default function SphereCanvas({
       baseMesh.position.set(0, -4.98, 0.25);
       scene.add(baseMesh);
 
-      // --- Outlet funnel + prolonged Zigzag acrylic ramp ---
-      const rampMat = new THREE.MeshPhysicalMaterial({
-        color: 0x38bdf8,
+      // --- Outlet funnel + upgraded U-channel acrylic Zigzag chute ---
+      const rampFloorMat = new THREE.MeshPhysicalMaterial({
+        color: 0x0ea5e9,
         transparent: true,
-        opacity: 0.26,
-        roughness: 0.18,
-        metalness: 0.1,
+        opacity: 0.34,
+        roughness: 0.16,
+        metalness: 0.12,
+        clearcoat: 0.8,
+        depthWrite: false,
+      });
+      const rampWallMat = new THREE.MeshPhysicalMaterial({
+        color: 0x7dd3fc,
+        transparent: true,
+        opacity: 0.24,
+        roughness: 0.14,
+        metalness: 0.18,
         depthWrite: false,
       });
       const railMat = new THREE.MeshStandardMaterial({
-        color: 0xbae6fd,
+        color: 0xe0f2fe,
+        emissive: 0x0284c7,
+        emissiveIntensity: 0.35,
         transparent: true,
-        opacity: 0.52,
-        roughness: 0.2,
-        metalness: 0.45,
+        opacity: 0.72,
+        roughness: 0.18,
+        metalness: 0.5,
       });
-      materialsToDispose.push(rampMat, railMat);
+      materialsToDispose.push(rampFloorMat, rampWallMat, railMat);
+
+      const segOrientQuat = new THREE.Quaternion();
+      const segDirNorm = new THREE.Vector3();
+      const bumperGeo = new THREE.CylinderGeometry(0.11, 0.11, 0.42, 16);
+      geometriesToDispose.push(bumperGeo);
 
       for (let i = 0; i < ZIGZAG_WAYPOINTS.length - 1; i += 1) {
         const a = ZIGZAG_WAYPOINTS[i];
@@ -486,24 +619,56 @@ export default function SphereCanvas({
         const mid = new THREE.Vector3().addVectors(a, b).multiplyScalar(0.5);
         const segVec = new THREE.Vector3().subVectors(b, a);
         const len = segVec.length();
+        segDirNorm.copy(segVec).divideScalar(len);
+        segOrientQuat.setFromUnitVectors(UP_VEC, segDirNorm);
 
-        const segGeo = new THREE.BoxGeometry(0.46, len + 0.08, 0.1);
-        geometriesToDispose.push(segGeo);
-        const segMesh = new THREE.Mesh(segGeo, rampMat);
-        segMesh.position.copy(mid);
-        segMesh.position.y -= 0.18;
-        segMesh.quaternion.setFromUnitVectors(UP_VEC, segVec.clone().normalize());
-        scene.add(segMesh);
+        // Chute bottom bed
+        const bedGeo = new THREE.BoxGeometry(0.54, len + 0.14, 0.08);
+        geometriesToDispose.push(bedGeo);
+        const bedMesh = new THREE.Mesh(bedGeo, rampFloorMat);
+        bedMesh.position.copy(mid);
+        bedMesh.position.y -= 0.2;
+        bedMesh.quaternion.copy(segOrientQuat);
+        scene.add(bedMesh);
 
-        // Subtle side guide rail along the front edge
-        const railGeo = new THREE.CylinderGeometry(0.025, 0.025, len, 10);
+        // Left & right translucent U-channel retaining walls
+        const sideWallGeo = new THREE.BoxGeometry(0.05, len + 0.14, 0.28);
+        geometriesToDispose.push(sideWallGeo);
+        const leftWall = new THREE.Mesh(sideWallGeo, rampWallMat);
+        leftWall.position.copy(mid);
+        leftWall.position.y -= 0.14;
+        leftWall.position.z += 0.11;
+        leftWall.quaternion.copy(segOrientQuat);
+        leftWall.translateX(-0.26);
+        scene.add(leftWall);
+
+        const rightWall = new THREE.Mesh(sideWallGeo, rampWallMat);
+        rightWall.position.copy(mid);
+        rightWall.position.y -= 0.14;
+        rightWall.position.z += 0.11;
+        rightWall.quaternion.copy(segOrientQuat);
+        rightWall.translateX(0.26);
+        scene.add(rightWall);
+
+        // Subtle glowing front lip rail
+        const railGeo = new THREE.CylinderGeometry(0.022, 0.022, len + 0.08, 10);
         geometriesToDispose.push(railGeo);
         const rail = new THREE.Mesh(railGeo, railMat);
         rail.position.copy(mid);
-        rail.position.y -= 0.16;
-        rail.position.z += 0.1;
-        rail.quaternion.setFromUnitVectors(UP_VEC, segVec.clone().normalize());
+        rail.position.y -= 0.12;
+        rail.position.z += 0.25;
+        rail.quaternion.copy(segOrientQuat);
         scene.add(rail);
+
+        // Corner bumper cylinder deflecting the ball smoothly at turns
+        if (i >= 1 && i < ZIGZAG_WAYPOINTS.length - 1) {
+          const bumper = new THREE.Mesh(bumperGeo, railMat);
+          bumper.rotation.x = Math.PI / 2;
+          bumper.position.copy(b);
+          bumper.position.y -= 0.18;
+          bumper.position.z += 0.04;
+          scene.add(bumper);
+        }
       }
 
       // Showcase vitrine cradle at the bottom center
@@ -788,44 +953,82 @@ export default function SphereCanvas({
 
           if (m.isWinner && (extractProgress > 0 || showWinnerInVitrine)) {
             if (showWinnerInVitrine) {
-              // Seated smoothly in showcase cradle + orient nearer numbered face toward camera (+Z)
+              // Seated smoothly in showcase cradle + slow reveal orienting nearer numbered face toward camera (+Z)
               TMP_RAMP_POS.copy(ZIGZAG_WAYPOINTS[ZIGZAG_WAYPOINTS.length - 1]);
-              m.pos.lerp(TMP_RAMP_POS, Math.min(1, dt * 8));
+              m.pos.lerp(TMP_RAMP_POS, Math.min(1, dt * 6));
               m.mesh.position.copy(m.pos);
-              // Scale winner slightly in vitrine for crisp legibility
-              m.mesh.scale.lerp(WINNER_SCALE_VEC, Math.min(1, dt * 7));
+              m.mesh.scale.lerp(WINNER_SCALE_VEC, Math.min(1, dt * 4.2));
 
               TMP_LOCAL_Z.set(0, 0, 1).applyQuaternion(m.mesh.quaternion);
               const dotFront = TMP_LOCAL_Z.dot(TMP_CAM_FORWARD);
               const targetQuat = dotFront >= 0 ? TMP_TARGET_QUAT_A : TMP_TARGET_QUAT_B;
-              m.mesh.quaternion.slerp(targetQuat, Math.min(1, dt * 6.5));
-            } else {
-              // Travel down prolonged zigzag ramp with rolling spin
-              sampleZigzagPath(Math.max(0, extractProgress - 0.015), TMP_RAMP_PREV);
-              sampleZigzagPath(extractProgress, TMP_RAMP_POS);
-              m.pos.copy(TMP_RAMP_POS);
-              m.mesh.position.copy(m.pos);
-              // Grow gently as it approaches the vitrine
-              const targetScale = 1.0 + extractProgress * 0.55;
-              m.mesh.scale.setScalar(targetScale);
+              m.mesh.quaternion.slerp(targetQuat, Math.min(1, dt * 3.4));
 
-              TMP_RAMP_DIR.subVectors(TMP_RAMP_POS, TMP_RAMP_PREV);
-              const dist = TMP_RAMP_DIR.length();
-              if (dist > 0.0001) {
-                TMP_RAMP_DIR.divideScalar(dist);
-                TMP_AXIS.crossVectors(UP_VEC, TMP_RAMP_DIR).normalize();
-                if (TMP_AXIS.lengthSq() > 0.0001) {
-                  TMP_QUAT.setFromAxisAngle(TMP_AXIS, (dist / m.radius) * 0.85);
-                  m.mesh.quaternion.premultiply(TMP_QUAT);
-                }
+              // Fire celebratory confetti once per revealed draw
+              const confettiKey = `${props.animationStartMs ?? props.status}:${props.winnerNum}`;
+              if (
+                isExtracting &&
+                lastConfettiDrawRef.current !== confettiKey
+              ) {
+                lastConfettiDrawRef.current = confettiKey;
+                launchConfetti();
               }
+            } else {
+              // 3-phase organic extraction:
+              //   Phase A (0.00 -> 0.66): Organic gravity-accelerated roll down U-channel zigzag, resting naturally
+              //   Phase B (0.66 -> 0.73): Brief dramatic pause in whatever orientation the ball landed
+              //   Phase C (0.73 -> 1.00): Slow smooth reveal rotating numbered face toward camera (+Z)
+              const rollPhaseEnd = 0.66;
+              const revealPhaseStart = 0.73;
 
-              // Begin interpolating toward numbered face during the final 16% of ramp
-              if (extractProgress > 0.84) {
+              if (extractProgress <= rollPhaseEnd) {
+                const rollT = extractProgress / rollPhaseEnd;
+                const prevRollT = Math.max(0, (extractProgress - 0.012) / rollPhaseEnd);
+                sampleZigzagPath(prevRollT, TMP_RAMP_PREV);
+                sampleZigzagPath(rollT, TMP_RAMP_POS);
+                m.pos.copy(TMP_RAMP_POS);
+                m.mesh.position.copy(m.pos);
+                m.mesh.scale.setScalar(1.0 + rollT * 0.25);
+
+                TMP_RAMP_DIR.subVectors(TMP_RAMP_POS, TMP_RAMP_PREV);
+                const dist = TMP_RAMP_DIR.length();
+                if (dist > 0.0001) {
+                  TMP_RAMP_DIR.divideScalar(dist);
+                  TMP_AXIS.crossVectors(UP_VEC, TMP_RAMP_DIR).normalize();
+                  if (TMP_AXIS.lengthSq() > 0.0001) {
+                    TMP_QUAT.setFromAxisAngle(TMP_AXIS, (dist / m.radius) * 0.92);
+                    m.mesh.quaternion.premultiply(TMP_QUAT);
+                  }
+                }
+              } else if (extractProgress < revealPhaseStart) {
+                // Resting naturally in cradle just before the slow reveal turn
+                TMP_RAMP_POS.copy(ZIGZAG_WAYPOINTS[ZIGZAG_WAYPOINTS.length - 1]);
+                m.pos.copy(TMP_RAMP_POS);
+                m.mesh.position.copy(m.pos);
+                m.mesh.scale.setScalar(1.25);
+              } else {
+                // Slow graceful turn toward the nearer numbered face + gentle zoom spotlight
+                const revealT = Math.min(1, (extractProgress - revealPhaseStart) / (1 - revealPhaseStart));
+                const smoothReveal =
+                  revealT < 0.5
+                    ? 2 * revealT * revealT
+                    : 1 - Math.pow(-2 * revealT + 2, 2) / 2;
+
+                TMP_RAMP_POS.copy(ZIGZAG_WAYPOINTS[ZIGZAG_WAYPOINTS.length - 1]);
+                m.pos.copy(TMP_RAMP_POS);
+                m.mesh.position.copy(m.pos);
+                m.mesh.scale.setScalar(1.25 + smoothReveal * 0.3);
+
                 TMP_LOCAL_Z.set(0, 0, 1).applyQuaternion(m.mesh.quaternion);
                 const targetQuat =
                   TMP_LOCAL_Z.dot(TMP_CAM_FORWARD) >= 0 ? TMP_TARGET_QUAT_A : TMP_TARGET_QUAT_B;
-                m.mesh.quaternion.slerp(targetQuat, Math.min(1, dt * 7));
+                m.mesh.quaternion.slerp(targetQuat, Math.min(1, dt * (1.8 + smoothReveal * 3.8)));
+
+                const confettiKey = `${props.animationStartMs ?? props.status}:${props.winnerNum}`;
+                if (revealT > 0.88 && lastConfettiDrawRef.current !== confettiKey) {
+                  lastConfettiDrawRef.current = confettiKey;
+                  launchConfetti();
+                }
               }
             }
             continue;
@@ -974,6 +1177,19 @@ export default function SphereCanvas({
           }
         }
 
+        // Project 3D right-hand crank handle position for the animated tutorial ring
+        if (crankHintElRef.current && renderer) {
+          const w = renderer.domElement.clientWidth;
+          const h = renderer.domElement.clientHeight;
+          if (w > 0 && h > 0) {
+            TMP_CRANK_PROJ.set(SPHERE_RADIUS + 1.15, 0.35, 0).project(camera);
+            const px = (TMP_CRANK_PROJ.x * 0.5 + 0.5) * w;
+            const py = (-TMP_CRANK_PROJ.y * 0.5 + 0.5) * h;
+            crankHintElRef.current.style.left = `${px}px`;
+            crankHintElRef.current.style.top = `${py}px`;
+          }
+        }
+
         renderer.render(scene, camera);
       };
 
@@ -1026,7 +1242,7 @@ export default function SphereCanvas({
 
   return (
     <div
-      className={`relative w-full overflow-hidden rounded-3xl border border-sky-400/20 bg-[radial-gradient(circle_at_50%_38%,rgba(14,165,233,0.18),rgba(6,18,36,0.92)_72%)] shadow-[0_24px_60px_rgba(2,12,27,0.65)] ${
+      className={`sphere-drum-stage relative w-full overflow-hidden rounded-3xl border border-sky-400/20 bg-[radial-gradient(circle_at_50%_38%,rgba(14,165,233,0.18),rgba(6,18,36,0.92)_72%)] shadow-[0_24px_60px_rgba(2,12,27,0.65)] ${
         compact ? 'h-[380px] sm:h-[430px]' : 'h-[430px] sm:h-[520px]'
       }`}
     >
@@ -1036,26 +1252,49 @@ export default function SphereCanvas({
         aria-label="Bombo 3D de sorteos con manivela lateral derecha"
       />
 
-      {/* Micro-animation tutorial overlay for manual mode */}
+      {/* Celebratory confetti burst overlay (zero extra dependencies) */}
+      <canvas
+        ref={confettiCanvasRef}
+        className="pointer-events-none absolute inset-0 z-20 h-full w-full"
+        aria-hidden="true"
+      />
+
+      {/* Projected animated crank zone ring + top instruction pill for manual mode */}
       {shouldShowHint && (
-        <div className="pointer-events-none absolute inset-x-0 top-5 flex justify-center px-4">
-          <div className="flex items-center gap-2.5 rounded-full border border-sky-300/35 bg-slate-950/75 px-4 py-2 text-xs font-medium text-sky-100 shadow-lg backdrop-blur-md sm:text-sm">
-            <svg
-              viewBox="0 0 36 36"
-              className="animate-crank-hint h-6 w-6 shrink-0 text-sky-300"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.4"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M27 18a9 9 0 1 1-3.2-6.9" />
-              <path d="M23 6.5l1.2 4.9-4.9-.8" />
-            </svg>
-            <span>Arrastra en círculo la esfera o la manivela para girar</span>
+        <>
+          <div
+            ref={crankHintElRef}
+            className="pointer-events-none absolute z-10 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center"
+            style={{ left: '78%', top: '38%' }}
+          >
+            <div className="relative flex h-24 w-24 items-center justify-center">
+              <span className="animate-live-ring absolute inset-0 rounded-full border-2 border-dashed border-sky-300/75" />
+              <svg
+                viewBox="0 0 64 64"
+                className="animate-crank-hint h-20 w-20 text-sky-300 drop-shadow-[0_0_8px_rgba(56,189,248,0.8)]"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M50 32a18 18 0 1 1-6.5-13.8" />
+                <path d="M43 9l2.4 9.6-9.6-1.4" />
+              </svg>
+              <span className="h-3 w-3 rounded-full bg-sky-300 shadow-[0_0_12px_rgba(56,189,248,1)]" />
+            </div>
+            <span className="mt-1 whitespace-nowrap rounded-full border border-sky-300/45 bg-slate-950/85 px-2.5 py-0.5 text-[11px] font-bold text-sky-100 shadow-md">
+              Gira la manivela aquí
+            </span>
           </div>
-        </div>
+
+          <div className="pointer-events-none absolute inset-x-0 top-4 flex justify-center px-4">
+            <div className="flex items-center gap-2 rounded-full border border-sky-300/35 bg-slate-950/75 px-3.5 py-1.5 text-xs font-medium text-sky-100 shadow-lg backdrop-blur-md">
+              <span>Arrastra en círculo o arriba/abajo sobre la manivela</span>
+            </div>
+          </div>
+        </>
       )}
 
       {/* Subtle status badge */}

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { MAX_DRAW_RANGE_SPAN } from './rng';
+import { MAX_DRAW_RANGE_SPAN } from './rng.ts';
 
 export const actorNameSchema = z
   .string()
@@ -16,6 +16,7 @@ export const drawParamsSchema = z
     noRepeatWindow: z.number().int().min(1).max(50).default(3),
     spinMode: z.enum(['manual', 'auto']).default('manual'),
     bafflesEnabled: z.boolean().default(true),
+    clientTimezone: z.string().trim().max(64).optional().nullable(),
   })
   .refine((val) => val.maxNum > val.minNum, {
     message: 'El número «Hasta» debe ser mayor que «Desde».',
@@ -35,6 +36,7 @@ export const startDrawSchema = z.union([
   z.object({
     drawId: z.string().uuid(),
     actorName: actorNameSchema,
+    clientTimezone: z.string().trim().max(64).optional().nullable(),
   }),
   drawParamsSchema.and(
     z.object({

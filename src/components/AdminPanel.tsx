@@ -21,8 +21,9 @@ import DrawSelector from './DrawSelector';
 import ExcludedTray from './ExcludedTray';
 import ModeratorBar, { type ConnectedModerator } from './ModeratorBar';
 import SphereCanvas, { type RemoteCrankState } from './SphereCanvas';
+import ThemeToggle from './ThemeToggle';
 import { getSupabaseBrowser } from '@/lib/supabase-browser';
-import { formatDateTimeEs } from '@/lib/time';
+import { formatDateTimeEs, getClientTimezone } from '@/lib/time';
 import type {
   AuditLogRow,
   DrawRow,
@@ -96,6 +97,11 @@ export default function AdminPanel() {
   const [remoteCrank, setRemoteCrank] = useState<RemoteCrankState | null>(null);
   const [activeTab, setActiveTab] = useState<'history' | 'audit'>('history');
   const [auditFilter, setAuditFilter] = useState<'draws' | 'all'>('draws');
+  const [clientTz, setClientTz] = useState<string>('Europe/Madrid');
+
+  useEffect(() => {
+    setClientTz(getClientTimezone());
+  }, []);
 
   // New draw form (no-repeat OFF by default, manual mode by default)
   const [title, setTitle] = useState('');
@@ -240,7 +246,7 @@ export default function AdminPanel() {
             });
           }
         });
-        setModerators(list.slice(0, 12));
+        setModerators(list);
       })
       .subscribe(async (status) => {
         if (status === 'SUBSCRIBED') {
@@ -359,6 +365,7 @@ export default function AdminPanel() {
           spinMode,
           bafflesEnabled,
           actorName: session.actorName,
+          clientTimezone: getClientTimezone(),
         }),
       });
       const data = await res.json();
@@ -388,7 +395,11 @@ export default function AdminPanel() {
       const res = await fetch('/api/admin/draws/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ drawId: draw.id, actorName: session.actorName }),
+        body: JSON.stringify({
+          drawId: draw.id,
+          actorName: session.actorName,
+          clientTimezone: getClientTimezone(),
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -417,6 +428,7 @@ export default function AdminPanel() {
           noRepeatWindow: Number(noRepeatWindow),
           spinMode,
           bafflesEnabled,
+          clientTimezone: getClientTimezone(),
         }),
       });
       const data = await res.json();
@@ -473,7 +485,11 @@ export default function AdminPanel() {
       const res = await fetch('/api/admin/draws/close', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ drawId: draw.id, actorName: session.actorName }),
+        body: JSON.stringify({
+          drawId: draw.id,
+          actorName: session.actorName,
+          clientTimezone: getClientTimezone(),
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
@@ -649,14 +665,17 @@ export default function AdminPanel() {
             Gestión de Sorteos en Directo
           </h1>
         </div>
-        <button
-          type="button"
-          onClick={() => void handleLogout()}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-slate-900/75 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:border-rose-400/40 hover:text-rose-200"
-        >
-          <LogOut className="h-4 w-4" />
-          Cerrar sesión
-        </button>
+        <div className="flex items-center gap-2">
+          <ThemeToggle />
+          <button
+            type="button"
+            onClick={() => void handleLogout()}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-slate-900/75 px-3 py-2 text-xs font-semibold text-slate-200 transition hover:border-rose-400/40 hover:text-rose-200"
+          >
+            <LogOut className="h-4 w-4" />
+            Cerrar sesión
+          </button>
+        </div>
       </header>
 
       {actionMessage && (
@@ -934,19 +953,22 @@ export default function AdminPanel() {
 
           {/* Export panel */}
           <div className="mt-4 rounded-3xl border border-white/10 bg-slate-900/55 p-4">
-            <p className="mb-2.5 text-xs font-bold uppercase tracking-wider text-slate-300">
-              Exportación anual ({selectedYear})
-            </p>
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-bold uppercase tracking-wider text-slate-300">
+                Exportación anual ({selectedYear})
+              </p>
+              <span className="text-[11px] text-slate-400">Hora local: {clientTz}</span>
+            </div>
             <div className="flex flex-wrap gap-2">
               <a
-                href={`/api/admin/draws/export?year=${selectedYear}&format=json`}
+                href={`/api/admin/draws/export?year=${selectedYear}&format=json&tz=${encodeURIComponent(clientTz)}`}
                 className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-sky-400/30 bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-100 transition hover:bg-sky-500/25"
               >
                 <Download className="h-3.5 w-3.5" />
                 JSON {selectedYear}
               </a>
               <a
-                href={`/api/admin/draws/export?year=${selectedYear}&format=csv`}
+                href={`/api/admin/draws/export?year=${selectedYear}&format=csv&tz=${encodeURIComponent(clientTz)}`}
                 className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-emerald-400/30 bg-emerald-500/15 px-3 py-2 text-xs font-semibold text-emerald-100 transition hover:bg-emerald-500/25"
               >
                 <Download className="h-3.5 w-3.5" />

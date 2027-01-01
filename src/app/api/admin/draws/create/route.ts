@@ -4,7 +4,8 @@ import { getAdminSessionFromRequest } from '@/lib/auth';
 import { computeExcludedNumbers } from '@/lib/draws-service';
 import { buildEligiblePool } from '@/lib/rng';
 import { broadcastDrawEvent, getSupabaseAdmin } from '@/lib/supabase-admin';
-import { getYearInTimezone } from '@/lib/time';
+import { getAppTimezone } from '@/lib/env';
+import { getYearInTimezone, isValidIanaTimezone } from '@/lib/time';
 import { drawParamsSchema } from '@/lib/validation';
 
 export const dynamic = 'force-dynamic';
@@ -35,8 +36,19 @@ export async function POST(request: Request) {
     );
   }
 
-  const { title, minNum, maxNum, noRepeatEnabled, noRepeatWindow, spinMode, bafflesEnabled } =
-    parsed.data;
+  const {
+    title,
+    minNum,
+    maxNum,
+    noRepeatEnabled,
+    noRepeatWindow,
+    spinMode,
+    bafflesEnabled,
+    clientTimezone,
+  } = parsed.data;
+  const effectiveTimezone = isValidIanaTimezone(clientTimezone)
+    ? clientTimezone
+    : getAppTimezone();
 
   const excludedNumbers = await computeExcludedNumbers(
     admin,
@@ -67,7 +79,7 @@ export async function POST(request: Request) {
     .from('draws')
     .insert({
       title: title || null,
-      draw_year: getYearInTimezone(),
+      draw_year: getYearInTimezone(new Date(), effectiveTimezone),
       min_num: minNum,
       max_num: maxNum,
       pool_size: eligible.length,
@@ -103,6 +115,7 @@ export async function POST(request: Request) {
       noRepeatWindow,
       spinMode,
       bafflesEnabled,
+      clientTimezone: effectiveTimezone,
     },
   });
 

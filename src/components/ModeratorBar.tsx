@@ -17,8 +17,6 @@ interface ModeratorBarProps {
   onRequestStop: () => void;
 }
 
-const MAX_MODERATORS = 12;
-
 export default function ModeratorBar({
   moderators,
   currentActorName,
@@ -30,7 +28,7 @@ export default function ModeratorBar({
 
   return (
     <div className="space-y-3">
-      {/* Connected moderators strip */}
+      {/* Connected moderators strip (no hard cap shown) */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-sky-400/20 bg-slate-900/65 px-4 py-2.5 backdrop-blur-md">
         <div className="flex items-center gap-2.5 text-sm">
           <span className="flex h-8 w-8 items-center justify-center rounded-full bg-sky-500/20 text-sky-300">
@@ -38,14 +36,14 @@ export default function ModeratorBar({
           </span>
           <div>
             <p className="font-semibold text-slate-100">
-              Moderadores conectados: <span className="text-sky-300">{count}</span> / {MAX_MODERATORS}
+              Moderadores conectados: <span className="text-sky-300">{count}</span>
             </p>
             <p className="text-xs text-slate-400">Tu sesión: {currentActorName}</p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          {moderators.slice(0, MAX_MODERATORS).map((m) => (
+          {moderators.map((m) => (
             <span
               key={m.sessionId}
               className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-slate-950/70 px-2.5 py-1 text-xs font-medium text-slate-200"

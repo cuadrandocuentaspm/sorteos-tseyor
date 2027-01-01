@@ -21,6 +21,7 @@ import {
   YAxis,
 } from 'recharts';
 import type { GroupStatistics, StatisticsReport } from '@/lib/stats';
+import ThemeToggle from './ThemeToggle';
 
 interface StatsApiResponse {
   configured: boolean;
@@ -89,8 +90,10 @@ export default function StatsView({ embed = false }: StatsViewProps) {
     if (!node) return;
     setExportBusy(true);
     try {
+      const isLight =
+        typeof document !== 'undefined' && document.documentElement.dataset.theme === 'light';
       const dataUrl = await toPng(node, {
-        backgroundColor: '#071529',
+        backgroundColor: isLight ? '#f8fafc' : '#071529',
         pixelRatio: 2,
         cacheBust: true,
       });
@@ -141,6 +144,7 @@ export default function StatsView({ embed = false }: StatsViewProps) {
           </div>
 
           <div className="flex items-center gap-2">
+            <ThemeToggle />
             <Calendar className="h-4 w-4 text-sky-300" />
             <select
               value={selectedYear}
@@ -227,7 +231,7 @@ export default function StatsView({ embed = false }: StatsViewProps) {
       {/* Shareable capture card */}
       <div
         ref={chartCardRef}
-        className="rounded-3xl border border-sky-400/20 bg-[#071529] p-5 shadow-2xl sm:p-6"
+        className="stats-capture-card rounded-3xl border border-sky-400/20 bg-[#071529] p-5 shadow-2xl sm:p-6"
       >
         <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
           <div>

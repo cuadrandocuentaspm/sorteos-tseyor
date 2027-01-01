@@ -4,8 +4,13 @@
   --font-sans: var(--font-inter), system-ui, -apple-system, sans-serif;
 }
 
-:root {
+:root,
+[data-theme="dark"] {
   color-scheme: dark;
+}
+
+[data-theme="light"] {
+  color-scheme: light;
 }
 
 body {
@@ -14,6 +19,101 @@ body {
     radial-gradient(ellipse 60% 40% at 85% 95%, rgba(2, 132, 199, 0.12), transparent 60%),
     linear-gradient(180deg, #061224 0%, #081830 55%, #050f1e 100%);
   background-attachment: fixed;
+  transition: background 0.25s ease, color 0.25s ease;
+}
+
+/* Light theme surface & typography overrides (keeps 3D drum stage deep sapphire for marble contrast) */
+[data-theme="light"] body {
+  background:
+    radial-gradient(ellipse 80% 45% at 50% -10%, rgba(56, 189, 248, 0.18), transparent 60%),
+    linear-gradient(180deg, #f8fafc 0%, #eef5fc 55%, #e6eef7 100%);
+  color: #0f172a;
+}
+
+[data-theme="light"] header h1,
+[data-theme="light"] h2,
+[data-theme="light"] h3,
+[data-theme="light"] .text-white:not(.sphere-drum-stage *):not(.bg-rose-600):not(.bg-rose-600\/85):not(.bg-amber-600) {
+  color: #0f172a !important;
+}
+
+[data-theme="light"] .bg-slate-900\/55,
+[data-theme="light"] .bg-slate-900\/60,
+[data-theme="light"] .bg-slate-900\/65,
+[data-theme="light"] .bg-slate-900\/70,
+[data-theme="light"] .bg-slate-900\/75,
+[data-theme="light"] .bg-slate-900\/80,
+[data-theme="light"] .bg-slate-900 {
+  background-color: rgba(255, 255, 255, 0.92) !important;
+  border-color: rgba(15, 23, 42, 0.12) !important;
+}
+
+[data-theme="light"] .bg-slate-950\/50,
+[data-theme="light"] .bg-slate-950\/55,
+[data-theme="light"] .bg-slate-950\/60,
+[data-theme="light"] .bg-slate-950\/70,
+[data-theme="light"] .bg-slate-950\/75,
+[data-theme="light"] .bg-slate-950\/80,
+[data-theme="light"] .bg-slate-950 {
+  background-color: #f1f5f9 !important;
+  border-color: rgba(15, 23, 42, 0.12) !important;
+  color: #0f172a !important;
+}
+
+[data-theme="light"] .sphere-drum-stage .bg-slate-950\/65,
+[data-theme="light"] .sphere-drum-stage .bg-slate-950\/75 {
+  background-color: rgba(2, 6, 23, 0.72) !important;
+  border-color: rgba(255, 255, 255, 0.16) !important;
+  color: #f8fafc !important;
+}
+
+[data-theme="light"] .text-slate-100:not(.sphere-drum-stage *),
+[data-theme="light"] .text-slate-200:not(.sphere-drum-stage *),
+[data-theme="light"] .text-slate-300:not(.sphere-drum-stage *) {
+  color: #1e293b !important;
+}
+
+[data-theme="light"] .text-slate-400:not(.sphere-drum-stage *),
+[data-theme="light"] .text-slate-500:not(.sphere-drum-stage *) {
+  color: #475569 !important;
+}
+
+[data-theme="light"] .text-sky-100:not(.sphere-drum-stage *),
+[data-theme="light"] .text-sky-200:not(.sphere-drum-stage *),
+[data-theme="light"] .text-sky-300:not(.sphere-drum-stage *) {
+  color: #0369a1 !important;
+}
+
+[data-theme="light"] .text-emerald-100,
+[data-theme="light"] .text-emerald-200,
+[data-theme="light"] .text-emerald-300 {
+  color: #047857 !important;
+}
+
+[data-theme="light"] .text-amber-100,
+[data-theme="light"] .text-amber-200 {
+  color: #92400e !important;
+}
+
+[data-theme="light"] .border-white\/8,
+[data-theme="light"] .border-white\/10,
+[data-theme="light"] .border-white\/15 {
+  border-color: rgba(15, 23, 42, 0.12) !important;
+}
+
+[data-theme="light"] .divide-white\/8 > :not(:first-child) {
+  border-color: rgba(15, 23, 42, 0.1) !important;
+}
+
+[data-theme="light"] .theme-toggle-btn {
+  background-color: #ffffff !important;
+  color: #0369a1 !important;
+  border-color: rgba(15, 23, 42, 0.14) !important;
+}
+
+[data-theme="light"] .stats-capture-card {
+  background-color: #f8fafc !important;
+  border-color: rgba(2, 132, 199, 0.25) !important;
 }
 
 @keyframes pulseRing {
@@ -22,28 +122,22 @@ body {
     opacity: 0.9;
   }
   50% {
-    transform: scale(1.18);
-    opacity: 0.4;
+    transform: scale(1.22);
+    opacity: 0.35;
   }
 }
 
 @keyframes crankHintArc {
   0% {
-    transform: rotate(-18deg);
-    opacity: 0.45;
-  }
-  50% {
-    transform: rotate(22deg);
-    opacity: 1;
+    transform: rotate(0deg);
   }
   100% {
-    transform: rotate(-18deg);
-    opacity: 0.45;
+    transform: rotate(360deg);
   }
 }
 
 .animate-crank-hint {
-  animation: crankHintArc 2.4s ease-in-out infinite;
+  animation: crankHintArc 2.8s linear infinite;
 }
 
 .animate-live-ring {

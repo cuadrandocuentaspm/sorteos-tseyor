@@ -60,8 +60,15 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="es" className={inter.variable}>
-      <body className="min-h-screen bg-[#061224] font-sans text-slate-100 antialiased selection:bg-sky-400/30 selection:text-sky-100">
+    <html lang="es" className={inter.variable} data-theme="dark" suppressHydrationWarning>
+      <head>
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `(function(){try{var t=localStorage.getItem('tseyor_theme');if(t==='light'||t==='dark'){document.documentElement.dataset.theme=t;}}catch(e){}})();`,
+          }}
+        />
+      </head>
+      <body className="min-h-screen font-sans text-slate-100 antialiased selection:bg-sky-400/30 selection:text-sky-100">
         {children}
       </body>
     </html>

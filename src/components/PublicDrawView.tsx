@@ -14,6 +14,7 @@ import {
 import DrawSelector from './DrawSelector';
 import ExcludedTray from './ExcludedTray';
 import SphereCanvas, { type RemoteCrankState } from './SphereCanvas';
+import ThemeToggle from './ThemeToggle';
 import { getSupabaseBrowser } from '@/lib/supabase-browser';
 import { formatDateTimeEs } from '@/lib/time';
 import type { LiveSyncMessage, PublicDraw } from '@/lib/types';
@@ -196,6 +197,7 @@ export default function PublicDrawView({ embed = false }: PublicDrawViewProps) {
           </div>
 
           <div className="flex items-center gap-2">
+            <ThemeToggle />
             <button
               type="button"
               onClick={() => void handleShare()}
