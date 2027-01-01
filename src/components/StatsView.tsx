@@ -78,12 +78,23 @@ export default function StatsView({ embed = false }: StatsViewProps) {
     viewMode === 'numbers'
       ? activeGroup?.lowExpectedWarning ?? false
       : activeGroup?.blockLowExpectedWarning ?? false;
+  const activeInterpretation =
+    viewMode === 'numbers' ? activeGroup?.interpretation : activeGroup?.blockInterpretation;
   const referenceExpected =
     viewMode === 'numbers'
       ? activeGroup?.expectedPerNumber ?? 0
       : activeGroup && activeGroup.blocks.length > 0
       ? Number((activeGroup.sampleSize / activeGroup.blocks.length).toFixed(2))
       : 0;
+
+  const balanceStatus =
+    !activeGroup || activeGroup.sampleSize === 0 || activeP === null || activeP === undefined
+      ? { label: 'Sin datos aún', colorClass: 'text-slate-300' }
+      : activeP >= 0.1
+      ? { label: 'Normal y equilibrado', colorClass: 'text-emerald-300' }
+      : activeP >= 0.05
+      ? { label: 'Dentro de lo normal', colorClass: 'text-sky-300' }
+      : { label: 'Poco habitual', colorClass: 'text-amber-300' };
 
   const handleSharePng = async () => {
     const node = chartCardRef.current;
@@ -139,20 +150,20 @@ export default function StatsView({ embed = false }: StatsViewProps) {
               className="h-11 w-11 shrink-0 rounded-full shadow-[0_0_16px_rgba(59,125,221,0.35)]"
             />
             <div>
-              <Link
-                href="/"
-                className="mb-1 inline-flex items-center gap-1 text-xs font-semibold text-sky-300 transition hover:text-sky-200"
-              >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                Volver al bombo en directo
-              </Link>
               <h1 className="text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
-                Estadísticas y Auditoría χ²
+                Estadísticas de los sorteos
               </h1>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/"
+              className="inline-flex items-center gap-2 rounded-xl border border-sky-400/60 bg-sky-600 px-4 py-2 text-sm font-bold text-white shadow-md transition hover:bg-sky-500"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span>Volver al sorteo</span>
+            </Link>
             <ThemeToggle />
             <Calendar className="h-4 w-4 text-sky-300" />
             <select
@@ -253,7 +264,7 @@ export default function StatsView({ embed = false }: StatsViewProps) {
             />
             <div>
               <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-sky-300">
-                TSEYOR · Auditoría estadística ({selectedYear === 'all' ? 'Histórico' : selectedYear})
+                TSEYOR · Estadísticas ({selectedYear === 'all' ? 'Histórico' : selectedYear})
               </p>
               <h2 className="text-lg font-bold text-white">
                 {groupKey === 'withoutExclusion'
@@ -272,26 +283,32 @@ export default function StatsView({ embed = false }: StatsViewProps) {
         {/* KPI cards */}
         <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
           <div className="rounded-2xl border border-white/10 bg-slate-900/75 p-3">
-            <p className="text-[11px] text-slate-400">Esperado (E)</p>
+            <p className="text-[11px] text-slate-400">Sorteos válidos</p>
+            <p className="mt-0.5 text-xl font-extrabold text-white">
+              {activeGroup?.sampleSize ?? 0}
+            </p>
+          </div>
+          <div className="rounded-2xl border border-white/10 bg-slate-900/75 p-3">
+            <p className="text-[11px] text-slate-400">Media esperada</p>
             <p className="mt-0.5 text-xl font-extrabold text-sky-200">
               {referenceExpected.toFixed(2)}
             </p>
-          </div>
-          <div className="rounded-2xl border border-white/10 bg-slate-900/75 p-3">
-            <p className="text-[11px] text-slate-400">Estadístico χ²</p>
-            <p className="mt-0.5 text-xl font-extrabold text-white">
-              {activeChi !== null && activeChi !== undefined ? activeChi.toFixed(2) : '—'}
+            <p className="text-[10px] text-slate-400">
+              {viewMode === 'numbers' ? 'veces por número' : 'veces por bloque'}
             </p>
           </div>
           <div className="rounded-2xl border border-white/10 bg-slate-900/75 p-3">
-            <p className="text-[11px] text-slate-400">Grados libertad (df)</p>
-            <p className="mt-0.5 text-xl font-extrabold text-white">{activeDf ?? 0}</p>
+            <p className="text-[11px] text-slate-400">Equilibrio del azar</p>
+            <p className={`mt-1 text-sm font-extrabold sm:text-base ${balanceStatus.colorClass}`}>
+              {balanceStatus.label}
+            </p>
           </div>
           <div className="rounded-2xl border border-white/10 bg-slate-900/75 p-3">
-            <p className="text-[11px] text-slate-400">p-value aprox.</p>
+            <p className="text-[11px] text-slate-400">Índice de azar (p)</p>
             <p className="mt-0.5 text-xl font-extrabold text-emerald-300">
               {activeP !== null && activeP !== undefined ? activeP.toFixed(3) : '—'}
             </p>
+            <p className="text-[10px] text-slate-400">≥ 0,05 es normal</p>
           </div>
         </div>
 
@@ -300,7 +317,7 @@ export default function StatsView({ embed = false }: StatsViewProps) {
           <div className="mb-4 flex items-start gap-2.5 rounded-2xl border border-amber-400/35 bg-amber-500/12 px-4 py-3 text-xs text-amber-100">
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-300" />
             <p>
-              <strong>Aviso estadístico (E &lt; 5):</strong> la frecuencia esperada por categoría es inferior a 5, por lo que la aproximación χ² es solo orientativa. Cambia a <strong>«Por bloques»</strong> para agrupar los datos y obtener una lectura más robusta.
+              Todavía hay pocos sorteos por número (media menor que 5). Cambia a <strong>«Por bloques»</strong> para ver mejor si el reparto está equilibrado.
             </p>
           </div>
         )}
@@ -358,16 +375,37 @@ export default function StatsView({ embed = false }: StatsViewProps) {
           </div>
         )}
 
-        {activeGroup && (
-          <p className="mt-4 rounded-xl border border-white/8 bg-slate-900/60 px-4 py-2.5 text-xs text-slate-300">
-            {activeGroup.interpretation}
-          </p>
+        {activeGroup && activeInterpretation && (
+          <div className="mt-4 space-y-2.5">
+            <p className="rounded-xl border border-white/8 bg-slate-900/60 px-4 py-2.5 text-xs text-slate-300">
+              {activeInterpretation}
+            </p>
+            <details className="rounded-xl border border-white/8 bg-slate-900/40 px-4 py-2 text-xs text-slate-400">
+              <summary className="cursor-pointer select-none font-semibold text-sky-300 hover:text-sky-200">
+                Ver detalle técnico χ²
+              </summary>
+              <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-[11px] text-slate-300">
+                <span>
+                  χ² = <strong>{activeChi !== null && activeChi !== undefined ? activeChi.toFixed(4) : '—'}</strong>
+                </span>
+                <span>
+                  grados de libertad (gl) = <strong>{activeDf ?? 0}</strong>
+                </span>
+                <span>
+                  p = <strong>{activeP !== null && activeP !== undefined ? activeP.toFixed(4) : '—'}</strong>
+                </span>
+                <span>
+                  frecuencia esperada media = <strong>{referenceExpected.toFixed(2)}</strong>
+                </span>
+              </div>
+            </details>
+          </div>
         )}
       </div>
 
       {/* Explanatory note separating both groups */}
       <p className="mt-4 text-center text-xs text-slate-400">
-        Los sorteos con exclusión de últimos ganadores se auditan por separado de los sorteos sin exclusión para no sesgar la prueba de uniformidad χ².
+        Separamos los sorteos normales de los que excluyen ganadores recientes para que la comparación sea justa. Cada ganador se elige en el servidor con aleatoriedad criptográfica.
       </p>
     </div>
   );

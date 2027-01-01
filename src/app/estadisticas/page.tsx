@@ -2,9 +2,9 @@ import type { Metadata } from 'next';
 import StatsView from '@/components/StatsView';
 
 export const metadata: Metadata = {
-  title: 'Estadísticas y Auditoría χ²',
+  title: 'Estadísticas',
   description:
-    'Gráficas compartibles de frecuencia y prueba chi-cuadrado (χ²) para auditar la aleatoriedad de los sorteos TSEYOR.',
+    'Gráficas compartibles de frecuencia y comprobación estadística de la aleatoriedad de los sorteos TSEYOR.',
 };
 
 export default async function EstadisticasPage({

@@ -43,6 +43,7 @@ export interface GroupStatistics {
   blockDf: number;
   blockPValue: number | null;
   blockLowExpectedWarning: boolean;
+  blockInterpretation: string;
   mostFrequent: Array<{ number: number; count: number }>;
   neverDrawnCount: number;
 }
@@ -142,18 +143,18 @@ function interpretPValue(pValue: number | null, lowExpectedWarning: boolean, sam
     return 'Todavía no hay sorteos en esta categoría.';
   }
   if (pValue === null) {
-    return 'Se necesitan al menos 2 categorías para calcular la prueba χ².';
+    return 'Aún no hay suficientes datos para comprobar el reparto.';
   }
   const suffix = lowExpectedWarning
-    ? ' (Valor orientativo: la frecuencia esperada E es menor que 5; conviene consultar también la vista por bloques.)'
+    ? ' (Con pocos sorteos este dato es solo orientativo.)'
     : '';
   if (pValue >= 0.1) {
-    return `Distribución coherente con un reparto uniforme y aleatorio (p = ${pValue.toFixed(3)}).${suffix}`;
+    return `Los resultados salen repartidos de forma normal y aleatoria (p = ${pValue.toFixed(3)}).${suffix}`;
   }
   if (pValue >= 0.05) {
-    return `Ligera desviación respecto al reparto uniforme, dentro del margen probable del azar (p = ${pValue.toFixed(3)}).${suffix}`;
+    return `Hay pequeñas diferencias entre números, algo normal en el azar (p = ${pValue.toFixed(3)}).${suffix}`;
   }
-  return `Se observa una desviación estadísticamente apreciable respecto a la uniformidad (p = ${pValue.toFixed(3)}).${suffix}`;
+  return `Algunos números han salido más de lo habitual; con pocos sorteos puede ocurrir por puro azar (p = ${pValue.toFixed(3)}).${suffix}`;
 }
 
 export function computeGroupStats(draws: StatDrawInput[], useExpectedByExclusion = false): GroupStatistics {
@@ -176,6 +177,7 @@ export function computeGroupStats(draws: StatDrawInput[], useExpectedByExclusion
       blockDf: 0,
       blockPValue: null,
       blockLowExpectedWarning: true,
+      blockInterpretation: 'Todavía no hay sorteos en esta categoría.',
       mostFrequent: [],
       neverDrawnCount: 40,
     };
@@ -232,14 +234,16 @@ export function computeGroupStats(draws: StatDrawInput[], useExpectedByExclusion
   let chiSquareSum = 0;
   let minExpected = Infinity;
   let neverDrawnCount = 0;
+  let activeCategories = 0;
   const frequencies: FrequencyBin[] = [];
 
   for (let n = minNum; n <= maxNum; n += 1) {
     const obs = observedCounts.get(n) ?? 0;
     const exp = expectedCounts.get(n) ?? 0;
     if (obs === 0) neverDrawnCount += 1;
-    if (exp < minExpected) minExpected = exp;
     if (exp > 0) {
+      activeCategories += 1;
+      if (exp < minExpected) minExpected = exp;
       chiSquareSum += ((obs - exp) * (obs - exp)) / exp;
     }
     frequencies.push({
@@ -251,7 +255,7 @@ export function computeGroupStats(draws: StatDrawInput[], useExpectedByExclusion
     });
   }
 
-  const df = Math.max(0, categories - 1);
+  const df = Math.max(0, activeCategories - 1);
   const chiSquare = df > 0 ? Number(chiSquareSum.toFixed(4)) : null;
   const pValue = chiSquare !== null ? chiSquarePValue(chiSquare, df) : null;
   const lowExpectedWarning = !Number.isFinite(minExpected) || minExpected < 5;
@@ -268,6 +272,7 @@ export function computeGroupStats(draws: StatDrawInput[], useExpectedByExclusion
   let cursor = minNum;
   let blockChiSum = 0;
   let blockExpectedMin = Infinity;
+  let activeBlocks = 0;
 
   for (let i = 0; i < targetBlockCount; i += 1) {
     const size = baseSize + (i < remainder ? 1 : 0);
@@ -281,8 +286,9 @@ export function computeGroupStats(draws: StatDrawInput[], useExpectedByExclusion
       obs += observedCounts.get(n) ?? 0;
       exp += expectedCounts.get(n) ?? 0;
     }
-    if (exp < blockExpectedMin) blockExpectedMin = exp;
     if (exp > 0) {
+      activeBlocks += 1;
+      if (exp < blockExpectedMin) blockExpectedMin = exp;
       blockChiSum += ((obs - exp) * (obs - exp)) / exp;
     }
     blocks.push({
@@ -295,7 +301,7 @@ export function computeGroupStats(draws: StatDrawInput[], useExpectedByExclusion
     });
   }
 
-  const blockDf = Math.max(0, blocks.length - 1);
+  const blockDf = Math.max(0, activeBlocks - 1);
   const blockChiSquare = blockDf > 0 ? Number(blockChiSum.toFixed(4)) : null;
   const blockPValue = blockChiSquare !== null ? chiSquarePValue(blockChiSquare, blockDf) : null;
   const blockLowExpectedWarning = !Number.isFinite(blockExpectedMin) || blockExpectedMin < 5;
@@ -324,6 +330,7 @@ export function computeGroupStats(draws: StatDrawInput[], useExpectedByExclusion
     blockDf,
     blockPValue: blockPValue !== null ? Number(blockPValue.toFixed(4)) : null,
     blockLowExpectedWarning,
+    blockInterpretation: interpretPValue(blockPValue, blockLowExpectedWarning, sampleSize),
     mostFrequent,
     neverDrawnCount,
   };

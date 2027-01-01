@@ -39,7 +39,7 @@ body {
   color: #153e90 !important;
 }
 
-[data-theme="light"] .text-white:not(.sphere-drum-stage *):not(.bg-rose-600):not(.bg-rose-600\/85):not(.bg-amber-600) {
+[data-theme="light"] .text-white:not(.sphere-drum-stage *):not(.bg-rose-600):not(.bg-rose-600\/85):not(.bg-amber-600):not(.bg-sky-600) {
   color: #0f172a !important;
 }
 

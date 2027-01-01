@@ -33,6 +33,7 @@ interface MarbleBody {
   num: number;
   mesh: THREE.Mesh;
   pos: THREE.Vector3;
+  prevPos: THREE.Vector3;
   vel: THREE.Vector3;
   angVel: THREE.Vector3;
   radius: number;
@@ -59,7 +60,7 @@ const SPHERE_RADIUS = 2.25;
 const CRANK_WHEEL_X = SPHERE_RADIUS + 1.18;
 const CRANK_WHEEL_Y = 0;
 const CRANK_WHEEL_Z = 0.22;
-const GRAVITY = -72.0;
+const GRAVITY = -110.0;
 const BAFFLE_COUNT = 4;
 const AUTO_TOTAL_TURNS_RAD = 7.5 * Math.PI * 2; // 7.5 full turns before extracting the ball
 const RAIL_HALF_GAP = 0.13;
@@ -83,6 +84,7 @@ const TMP_CAM_FORWARD = new THREE.Vector3(0, 0, 1);
 const TMP_LOCAL_Z = new THREE.Vector3();
 const TMP_BAFFLE_LOCAL = new THREE.Vector3();
 const TMP_BAFFLE_VEL = new THREE.Vector3();
+const TMP_TARGET_ANG = new THREE.Vector3();
 const TMP_PROJ_CENTER = new THREE.Vector3();
 const TMP_CRANK_PROJ = new THREE.Vector3();
 const TMP_RAMP_POS = new THREE.Vector3();
@@ -149,7 +151,8 @@ function buildChuteSimulation(marbleRadius: number): ChuteSimulation {
   const L = RAIL_CURVE.getLength();
   const rEff = Math.sqrt(Math.max(0.01, marbleRadius * marbleRadius - RAIL_HALF_GAP * RAIL_HALF_GAP));
   const inertiaFactor = 1 / (1 + 0.4 * ((marbleRadius * marbleRadius) / (rEff * rEff)));
-  const gMag = Math.abs(GRAVITY);
+  const CHUTE_GRAVITY = 72.0;
+  const gMag = CHUTE_GRAVITY;
   const simDt = 0.005;
 
   const tanPrev = new THREE.Vector3();
@@ -271,6 +274,49 @@ function createMarbleTexture(num: number): THREE.CanvasTexture {
   const texture = new THREE.CanvasTexture(canvas);
   texture.colorSpace = THREE.SRGBColorSpace;
   texture.anisotropy = 4;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+function createDrumRoughnessTexture(): THREE.CanvasTexture {
+  const width = 256;
+  const height = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+
+  if (ctx) {
+    ctx.fillStyle = 'rgb(175, 175, 175)';
+    ctx.fillRect(0, 0, width, height);
+
+    // Fine frosted micro-stipple pattern for realistic interior acrylic roughness
+    let seed = 1337;
+    const nextRand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+
+    for (let i = 0; i < 4200; i += 1) {
+      const x = nextRand() * width;
+      const y = nextRand() * height;
+      const r = 0.6 + nextRand() * 1.4;
+      const v = Math.floor(120 + nextRand() * 110);
+      ctx.fillStyle = `rgb(${v},${v},${v})`;
+      ctx.fillRect(x, y, r, r);
+    }
+
+    // Subtle frosted meridian grain bands
+    ctx.fillStyle = 'rgba(215, 215, 215, 0.25)';
+    for (let x = 0; x < width; x += 32) {
+      ctx.fillRect(x, 0, 2, height);
+    }
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = THREE.RepeatWrapping;
+  texture.wrapT = THREE.RepeatWrapping;
+  texture.repeat.set(3, 2);
   texture.needsUpdate = true;
   return texture;
 }
@@ -592,10 +638,15 @@ export default function SphereCanvas({
       sphereMesh.renderOrder = 3;
       drumGroup.add(sphereMesh);
 
-      const innerSphereMat = new THREE.MeshBasicMaterial({
-        color: 0x0284c7,
+      const drumRoughnessTex = createDrumRoughnessTexture();
+      const innerSphereMat = new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
         transparent: true,
-        opacity: 0.08,
+        opacity: 0.13,
+        roughness: 0.68,
+        roughnessMap: drumRoughnessTex,
+        bumpMap: drumRoughnessTex,
+        bumpScale: 0.018,
         depthWrite: false,
         side: THREE.BackSide,
       });
@@ -616,28 +667,133 @@ export default function SphereCanvas({
       materialsToDispose.push(seamMat);
       drumGroup.add(new THREE.Mesh(seamGeo, seamMat));
 
-      // 4 interior baffles arranged radially in the X-Y plane so frontal Z-rotation visibly sweeps marbles
+      // 4 sleek, low-profile rounded capsule-ribs flush inside the sphere (45°, 135°, 225°, 315°)
+      // Rounded crest prevents marbles from ever perching on top under pure gravity (no artificial nudge needed)
       const baffleGroup = new THREE.Group();
       drumGroup.add(baffleGroup);
-      const baffleGeo = new THREE.BoxGeometry(0.42, 0.09, SPHERE_RADIUS * 1.12);
-      geometriesToDispose.push(baffleGeo);
+
+      const BAFFLE_ARC_R = SPHERE_RADIUS - 0.11; // 2.14
+      const BAFFLE_TUBE_R = 0.095;
+      const BAFFLE_HALF_PHI = 0.46;
+      const BAFFLE_END_Z = BAFFLE_ARC_R * Math.sin(BAFFLE_HALF_PHI); // ~0.95
+
+      const arcPts: THREE.Vector3[] = [];
+      for (let s = 0; s <= 16; s += 1) {
+        const phi = -BAFFLE_HALF_PHI + (s / 16) * BAFFLE_HALF_PHI * 2;
+        arcPts.push(new THREE.Vector3(BAFFLE_ARC_R * Math.cos(phi), 0, BAFFLE_ARC_R * Math.sin(phi)));
+      }
+      const baffleTubeGeo = new THREE.TubeGeometry(
+        new THREE.CatmullRomCurve3(arcPts),
+        24,
+        BAFFLE_TUBE_R,
+        14,
+        false
+      );
+      const baffleCapGeo = new THREE.SphereGeometry(BAFFLE_TUBE_R, 12, 10);
+      geometriesToDispose.push(baffleTubeGeo, baffleCapGeo);
+
       const baffleMat = new THREE.MeshStandardMaterial({
         color: 0x7dd3fc,
         transparent: true,
-        opacity: 0.45,
-        roughness: 0.24,
-        metalness: 0.15,
+        opacity: 0.48,
+        roughness: 0.36,
+        metalness: 0.12,
+        bumpMap: drumRoughnessTex,
+        bumpScale: 0.008,
       });
       materialsToDispose.push(baffleMat);
-      const baffleAngles: number[] = [];
+
+      // 4 contoured crescent scoop baffles (45°, 135°, 225°, 315°) anchored at the inner glass wall
+      const SCOOP_HALF_DEPTH = 1.05;
+      const SCOOP_OUTER_R = SPHERE_RADIUS - 0.03;
+      const SCOOP_MAX_DEPTH = 0.4;
+      const SCOOP_HALF_THICK = 0.045;
+      const scoopShape = new THREE.Shape();
+      const scoopSteps = 16;
+      for (let s = 0; s <= scoopSteps; s += 1) {
+        const z = -SCOOP_HALF_DEPTH + (s / scoopSteps) * SCOOP_HALF_DEPTH * 2;
+        const rOut = Math.sqrt(Math.max(0.1, SCOOP_OUTER_R * SCOOP_OUTER_R - z * z));
+        if (s === 0) scoopShape.moveTo(z, rOut);
+        else scoopShape.lineTo(z, rOut);
+      }
+      for (let s = scoopSteps; s >= 0; s -= 1) {
+        const z = -SCOOP_HALF_DEPTH + (s / scoopSteps) * SCOOP_HALF_DEPTH * 2;
+        const t = z / SCOOP_HALF_DEPTH;
+        const rOut = Math.sqrt(Math.max(0.1, SCOOP_OUTER_R * SCOOP_OUTER_R - z * z));
+        const rIn = rOut - (0.02 + 0.38 * (1 - t * t));
+        scoopShape.lineTo(z, rIn);
+      }
+      scoopShape.closePath();
+
+      const scoopGeo = new THREE.ExtrudeGeometry(scoopShape, {
+        depth: 0.075,
+        bevelEnabled: true,
+        bevelSize: 0.012,
+        bevelThickness: 0.012,
+        bevelSegments: 2,
+        curveSegments: 12,
+      });
+      scoopGeo.translate(0, 0, -0.0375);
+      // Map (u = z_drum, v = r_drum, w = thickness) -> (x = r_drum - SCOOP_OUTER_R, y = -thickness, z = -z_drum)
+      scoopGeo.rotateY(Math.PI * 0.5);
+      scoopGeo.rotateZ(-Math.PI * 0.5);
+      scoopGeo.translate(-SCOOP_OUTER_R, 0, 0);
+      geometriesToDispose.push(scoopGeo);
+
+      const scoopAngles: number[] = [];
+      const scoopMeshes: THREE.Mesh[] = [];
+      for (let i = 0; i < BAFFLE_COUNT; i += 1) {
+        const theta = (i / BAFFLE_COUNT) * Math.PI * 2 + Math.PI * 0.25;
+        scoopAngles.push(theta);
+        const scoopPivot = new THREE.Group();
+        scoopPivot.rotation.z = theta;
+        const scoopMesh = new THREE.Mesh(scoopGeo, baffleMat);
+        scoopMesh.position.set(SCOOP_OUTER_R, 0, 0);
+        scoopMesh.scale.x = 0.01;
+        scoopMesh.visible = false;
+        scoopPivot.add(scoopMesh);
+        baffleGroup.add(scoopPivot);
+        scoopMeshes.push(scoopMesh);
+      }
+
+      // 4 alternating rounded capsule-ribs (0°, 90°, 180°, 270°) — 8 retractable baffles total
+      const endX = BAFFLE_ARC_R * Math.cos(BAFFLE_HALF_PHI);
+      const ribAngles: number[] = [];
+      const bafflePivots: THREE.Group[] = [];
       for (let i = 0; i < BAFFLE_COUNT; i += 1) {
         const theta = (i / BAFFLE_COUNT) * Math.PI * 2;
-        baffleAngles.push(theta);
-        const baffle = new THREE.Mesh(baffleGeo, baffleMat);
-        const r = SPHERE_RADIUS - 0.26;
-        baffle.position.set(Math.cos(theta) * r, Math.sin(theta) * r, 0);
-        baffle.rotation.z = theta;
-        baffleGroup.add(baffle);
+        ribAngles.push(theta);
+        const ribPivot = new THREE.Group();
+        ribPivot.rotation.z = theta;
+        ribPivot.visible = false;
+        ribPivot.add(new THREE.Mesh(baffleTubeGeo, baffleMat));
+        const capA = new THREE.Mesh(baffleCapGeo, baffleMat);
+        capA.position.set(endX, 0, -BAFFLE_END_Z);
+        const capB = new THREE.Mesh(baffleCapGeo, baffleMat);
+        capB.position.set(endX, 0, BAFFLE_END_Z);
+        ribPivot.add(capA, capB);
+        baffleGroup.add(ribPivot);
+        bafflePivots.push(ribPivot);
+      }
+
+      // 8 subtle low-profile frosted traction micro-ribs hugging the inner curved wall
+      const ribGeo = new THREE.TorusGeometry(SPHERE_RADIUS - 0.045, 0.016, 6, 20, 0.9);
+      ribGeo.rotateZ(-0.45);
+      ribGeo.rotateX(Math.PI * 0.5);
+      geometriesToDispose.push(ribGeo);
+      const ribMat = new THREE.MeshStandardMaterial({
+        color: 0xbae6fd,
+        transparent: true,
+        opacity: 0.22,
+        roughness: 0.72,
+        metalness: 0.05,
+        depthWrite: false,
+      });
+      materialsToDispose.push(ribMat);
+      for (let i = 0; i < 8; i += 1) {
+        const rib = new THREE.Mesh(ribGeo, ribMat);
+        rib.rotation.z = (i / 8) * Math.PI * 2 + Math.PI / 8;
+        baffleGroup.add(rib);
       }
 
       // --- Right-side drive shaft connecting drum cleanly to the front-facing crank wheel ---
@@ -988,6 +1144,7 @@ export default function SphereCanvas({
           num,
           mesh,
           pos: mesh.position.clone(),
+          prevPos: mesh.position.clone(),
           vel: new THREE.Vector3(0, 0, 0),
           angVel: new THREE.Vector3(0, 0, 0),
           radius: marbleRadius,
@@ -998,6 +1155,8 @@ export default function SphereCanvas({
       // --- Drum spin, circular drag & extraction phase state ---
       let drumAngle = 0;
       let drumVel = 0;
+      let idleStoppedSec = 0;
+      let baffleDeploy = 0;
       let lastRemoteTs = 0;
       let isDragging = false;
       let dragAnchor: 'crank' | 'sphere' = 'crank';
@@ -1194,7 +1353,7 @@ export default function SphereCanvas({
             drumVel = THREE.MathUtils.lerp(drumVel, instantVel, 0.48);
             if (Math.abs(drumVel) < 0.02) drumVel = 0;
           } else {
-            const damping = isRunning ? 0.945 : 0.85;
+            const damping = isRunning ? 0.88 : 0.82;
             drumVel *= Math.pow(damping, dt * 60);
             if (Math.abs(drumVel) < 0.015) drumVel = 0;
             drumAngle += drumVel * dt;
@@ -1222,6 +1381,35 @@ export default function SphereCanvas({
             : null;
 
         const isSpinning = Math.abs(drumVel) > 0.08;
+        if (isSpinning) {
+          idleStoppedSec = 0;
+        } else {
+          idleStoppedSec += dt;
+        }
+
+        // Smoothly retract all 8 baffles flush into the glass when stopped & extend them while spinning
+        const targetDeploy = props.bafflesEnabled && isSpinning ? 1 : 0;
+        baffleDeploy +=
+          (targetDeploy - baffleDeploy) * Math.min(1, dt * (targetDeploy > baffleDeploy ? 10 : 8));
+        if (baffleDeploy < 0.01) baffleDeploy = 0;
+        baffleMat.opacity = 0.48 * baffleDeploy;
+        const showBaffles = Boolean(props.bafflesEnabled) && baffleDeploy > 0.02;
+        const retractOffset = (1 - baffleDeploy) * 0.13;
+        for (let b = 0; b < scoopMeshes.length; b += 1) {
+          const scoop = scoopMeshes[b];
+          scoop.visible = showBaffles;
+          scoop.scale.x = Math.max(0.01, baffleDeploy);
+        }
+        for (let b = 0; b < bafflePivots.length; b += 1) {
+          const pivot = bafflePivots[b];
+          const theta = ribAngles[b];
+          pivot.visible = showBaffles;
+          pivot.position.set(
+            Math.cos(theta) * retractOffset,
+            Math.sin(theta) * retractOffset,
+            0
+          );
+        }
 
         // --- Step 1: Winner extraction animation (runs once per frame) ---
         for (let i = 0; i < marbles.length; i += 1) {
@@ -1326,13 +1514,21 @@ export default function SphereCanvas({
           m.mesh.scale.setScalar(1);
         }
 
-        // --- Step 2: 4 physics sub-steps per frame (-72.0 ~1g gravity, contact-only friction) ---
+        // --- Step 2: 4 physics sub-steps per frame (-72.0 ~1g gravity, Coulomb friction, OBB baffles) ---
+        for (let i = 0; i < marbles.length; i += 1) {
+          const m = marbles[i];
+          if (m.isWinner && (extractActive || showWinnerInVitrine)) continue;
+          m.prevPos.copy(m.pos);
+        }
+
         const subSteps = 4;
         const subDt = dt / subSteps;
         const airLinFactor = Math.pow(0.9985, subDt * 60);
-        const airAngFactor = Math.pow(0.992, subDt * 60);
-        const contactLinFactor = Math.pow(isSpinning ? 0.994 : 0.86, subDt * 60);
-        const contactAngFactor = Math.pow(isSpinning ? 0.97 : 0.78, subDt * 60);
+        const airAngFactor = Math.pow(0.994, subDt * 60);
+        const pileLinFactor = Math.pow(0.94, subDt * 60);
+        const pileAngFactor = Math.pow(0.9, subDt * 60);
+        const idleAngKill = Math.pow(0.55, subDt * 60);
+        const contactAngBrake = Math.pow(0.72, subDt * 60);
 
         for (let step = 0; step < subSteps; step += 1) {
           contactFlags.fill(0);
@@ -1352,23 +1548,119 @@ export default function SphereCanvas({
 
             m.pos.addScaledVector(m.vel, subDt);
 
-            // Interior baffles sweeping in X-Y plane (world angle = theta - drumAngle for rotation.z = -drumAngle)
-            if (props.bafflesEnabled && isSpinning) {
-              for (let b = 0; b < baffleAngles.length; b += 1) {
-                const theta = baffleAngles[b] - drumAngle;
-                const bx = Math.cos(theta) * (SPHERE_RADIUS - 0.26);
-                const by = Math.sin(theta) * (SPHERE_RADIUS - 0.26);
-                TMP_BAFFLE_LOCAL.set(m.pos.x - bx, m.pos.y - by, 0);
-                const d = TMP_BAFFLE_LOCAL.length();
-                const hitR = m.radius + 0.22;
-                if (d < hitR && Math.abs(m.pos.z) < SPHERE_RADIUS * 0.56) {
+            // Exact collision synced 1:1 with all 8 retractable baffles (4 crescent scoops + 4 rounded ribs)
+            if (props.bafflesEnabled && baffleDeploy > 0.08) {
+              // 1) 4 telescoping crescent scoop baffles (OBB anchored at SCOOP_OUTER_R)
+              const effScoopRMin = SCOOP_OUTER_R - SCOOP_MAX_DEPTH * baffleDeploy;
+              const scoopZLimit = 1.02;
+              for (let b = 0; b < scoopAngles.length; b += 1) {
+                const theta = scoopAngles[b] - drumAngle;
+                const rx = Math.cos(theta);
+                const ry = Math.sin(theta);
+                const tx = -ry;
+                const ty = rx;
+
+                const localR = m.pos.x * rx + m.pos.y * ry;
+                const localT = m.pos.x * tx + m.pos.y * ty;
+                const localZ = m.pos.z;
+
+                const cR = Math.max(effScoopRMin, Math.min(SCOOP_OUTER_R, localR));
+                const cT = Math.max(-SCOOP_HALF_THICK, Math.min(SCOOP_HALF_THICK, localT));
+                const cZ = Math.max(-scoopZLimit, Math.min(scoopZLimit, localZ));
+
+                const dR = localR - cR;
+                const dT = localT - cT;
+                const dZ = localZ - cZ;
+                const distSq = dR * dR + dT * dT + dZ * dZ;
+
+                if (distSq < m.radius * m.radius) {
                   contactFlags[i] = 1;
-                  TMP_NORMAL.set(-Math.cos(theta), -Math.sin(theta), 0).normalize();
-                  // Tangential velocity of baffle for omega = (0, 0, -drumVel): (drumVel * by, -drumVel * bx, 0)
-                  TMP_BAFFLE_VEL.set(drumVel * by, -drumVel * bx, 0);
-                  m.vel.lerp(TMP_BAFFLE_VEL, 0.52);
-                  m.vel.addScaledVector(TMP_NORMAL, Math.abs(drumVel) * 0.52);
-                  m.pos.addScaledVector(TMP_NORMAL, (hitR - d) * 0.65);
+                  let dist = 0;
+                  if (distSq > 1e-8) {
+                    dist = Math.sqrt(distSq);
+                    const nR = dR / dist;
+                    const nT = dT / dist;
+                    const nZ = dZ / dist;
+                    TMP_NORMAL.set(nR * rx + nT * tx, nR * ry + nT * ty, nZ);
+                  } else {
+                    const sign = localT >= 0 ? 1 : -1;
+                    TMP_NORMAL.set(sign * tx, sign * ty, 0);
+                  }
+
+                  m.pos.addScaledVector(TMP_NORMAL, m.radius - dist);
+
+                  TMP_BAFFLE_VEL.set(drumVel * m.pos.y, -drumVel * m.pos.x, 0);
+                  TMP_REL_VEL.subVectors(m.vel, TMP_BAFFLE_VEL);
+                  const vn = TMP_REL_VEL.dot(TMP_NORMAL);
+
+                  if (vn < 0) {
+                    const restitution = vn < -1.4 ? (isSpinning ? 0.25 : 0.12) : 0.0;
+                    const jn = -(1 + restitution) * vn;
+                    m.vel.addScaledVector(TMP_NORMAL, jn);
+
+                    TMP_TANGENT.copy(TMP_REL_VEL).addScaledVector(TMP_NORMAL, -vn);
+                    const vt = TMP_TANGENT.length();
+                    if (vt > 1e-4) {
+                      const jt = Math.min(vt, 0.14 * jn);
+                      m.vel.addScaledVector(TMP_TANGENT, -(jt / vt));
+                      if (isSpinning || vt > 1.4) {
+                        TMP_TARGET_ANG.crossVectors(TMP_NORMAL, TMP_TANGENT).divideScalar(m.radius);
+                        m.angVel.lerp(TMP_TARGET_ANG, 0.2);
+                      }
+                    }
+                  }
+                }
+              }
+
+              // 2) 4 alternating rounded capsule-arc ribs
+              const effArcR = BAFFLE_ARC_R + retractOffset;
+              const effTubeR = BAFFLE_TUBE_R * baffleDeploy;
+              for (let b = 0; b < ribAngles.length; b += 1) {
+                const theta = ribAngles[b] - drumAngle;
+                const rx = Math.cos(theta);
+                const ry = Math.sin(theta);
+
+                const cZ = Math.max(-BAFFLE_END_Z, Math.min(BAFFLE_END_Z, m.pos.z));
+                const rArc = Math.sqrt(Math.max(0.1, effArcR * effArcR - cZ * cZ));
+
+                TMP_DIFF.set(m.pos.x - rx * rArc, m.pos.y - ry * rArc, m.pos.z - cZ);
+                const hitR = m.radius + effTubeR;
+                const distSq = TMP_DIFF.lengthSq();
+
+                if (distSq < hitR * hitR) {
+                  contactFlags[i] = 1;
+                  let dist = 0;
+                  if (distSq > 1e-8) {
+                    dist = Math.sqrt(distSq);
+                    TMP_NORMAL.copy(TMP_DIFF).divideScalar(dist);
+                  } else {
+                    TMP_NORMAL.set(-rx, -ry, 0);
+                  }
+
+                  m.pos.addScaledVector(TMP_NORMAL, hitR - dist);
+
+                  // Exact surface velocity of rotating rib for omega = (0, 0, -drumVel): (drumVel * y, -drumVel * x, 0)
+                  TMP_BAFFLE_VEL.set(drumVel * m.pos.y, -drumVel * m.pos.x, 0);
+                  TMP_REL_VEL.subVectors(m.vel, TMP_BAFFLE_VEL);
+                  const vn = TMP_REL_VEL.dot(TMP_NORMAL);
+
+                  if (vn < 0) {
+                    const restitution = vn < -1.4 ? (isSpinning ? 0.25 : 0.12) : 0.0;
+                    const jn = -(1 + restitution) * vn;
+                    m.vel.addScaledVector(TMP_NORMAL, jn);
+
+                    // Coulomb tangential friction + physically signed rolling spin coupling
+                    TMP_TANGENT.copy(TMP_REL_VEL).addScaledVector(TMP_NORMAL, -vn);
+                    const vt = TMP_TANGENT.length();
+                    if (vt > 1e-4) {
+                      const jt = Math.min(vt, 0.14 * jn);
+                      m.vel.addScaledVector(TMP_TANGENT, -(jt / vt));
+                      if (isSpinning || vt > 1.4) {
+                        TMP_TARGET_ANG.crossVectors(TMP_NORMAL, TMP_TANGENT).divideScalar(m.radius);
+                        m.angVel.lerp(TMP_TARGET_ANG, 0.2);
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -1402,21 +1694,27 @@ export default function SphereCanvas({
                   if (applyImpulse) {
                     TMP_REL_VEL.subVectors(b.vel, a.vel);
                     const vn = TMP_REL_VEL.dot(TMP_NORMAL);
-                    if (vn < -1.2) {
-                      const restitution = isSpinning ? 0.34 : 0.14;
-                      const impulse = -(1 + restitution) * vn * 0.5;
-                      a.vel.addScaledVector(TMP_NORMAL, -impulse);
-                      b.vel.addScaledVector(TMP_NORMAL, impulse);
-                    } else if (vn < 0) {
-                      const impulse = -vn * 0.5;
-                      a.vel.addScaledVector(TMP_NORMAL, -impulse);
-                      b.vel.addScaledVector(TMP_NORMAL, impulse);
+                    let jn = 0;
+                    if (vn < 0) {
+                      jn =
+                        (vn < -1.2 ? -(1 + (isSpinning ? 0.36 : 0.16)) * vn : -vn) * 0.5;
+                      a.vel.addScaledVector(TMP_NORMAL, -jn);
+                      b.vel.addScaledVector(TMP_NORMAL, jn);
                     }
 
-                    const contactFriction = isSpinning ? 0.08 : 0.25;
+                    // Low Coulomb friction between smooth ceramic marbles (no viscous sticking)
                     TMP_TANGENT.copy(TMP_REL_VEL).addScaledVector(TMP_NORMAL, -vn);
-                    a.vel.addScaledVector(TMP_TANGENT, contactFriction * 0.5);
-                    b.vel.addScaledVector(TMP_TANGENT, -contactFriction * 0.5);
+                    const vt = TMP_TANGENT.length();
+                    if (vt > 1e-4 && jn > 0) {
+                      const jt = Math.min(vt * 0.5, 0.04 * jn);
+                      a.vel.addScaledVector(TMP_TANGENT, jt / vt);
+                      b.vel.addScaledVector(TMP_TANGENT, -(jt / vt));
+                    }
+
+                    if (!isSpinning) {
+                      a.angVel.multiplyScalar(contactAngBrake);
+                      b.angVel.multiplyScalar(contactAngBrake);
+                    }
                   }
                 }
               }
@@ -1435,46 +1733,91 @@ export default function SphereCanvas({
                 contactFlags[i] = 1;
 
                 if (applyImpulse) {
-                  // Wall velocity for Z-axis rotation omega = (0, 0, -drumVel): (drumVel * y, -drumVel * x, 0)
-                  const wallVelX = drumVel * m.pos.y;
-                  const wallVelY = -drumVel * m.pos.x;
+                  // Smooth glass wall slip (0.72×) prevents spin-cycle centrifugation so baffles do the lifting
+                  const wallSpin = drumVel * 0.72;
+                  const wallVelX = wallSpin * m.pos.y;
+                  const wallVelY = -wallSpin * m.pos.x;
                   TMP_REL_VEL.set(m.vel.x - wallVelX, m.vel.y - wallVelY, m.vel.z);
 
                   const vn = TMP_REL_VEL.dot(TMP_NORMAL);
-                  if (vn > 1.2) {
-                    const restitution = isSpinning ? 0.3 : 0.12;
-                    m.vel.addScaledVector(TMP_NORMAL, -(1 + restitution) * vn);
-                  } else if (vn > 0) {
-                    m.vel.addScaledVector(TMP_NORMAL, -vn);
+                  const jn =
+                    vn > 1.4
+                      ? (1 + (isSpinning ? 0.32 : 0.14)) * vn
+                      : vn > 0
+                      ? vn
+                      : 0;
+                  if (jn > 0) {
+                    m.vel.addScaledVector(TMP_NORMAL, -jn);
                   }
 
-                  const friction = isSpinning ? 0.26 : 0.45;
-                  TMP_TANGENT.copy(TMP_REL_VEL).addScaledVector(TMP_NORMAL, -Math.max(0, vn));
-                  m.vel.addScaledVector(TMP_TANGENT, -friction);
+                  // Coulomb acrylic wall friction + exact no-slip rolling spin
+                  const muWall = isSpinning ? 0.12 : 0.06;
+                  TMP_TANGENT.copy(TMP_REL_VEL).addScaledVector(TMP_NORMAL, -vn);
+                  const vt = TMP_TANGENT.length();
+                  if (vt > 1e-4) {
+                    if (jn > 0) {
+                      const jt = Math.min(vt, muWall * jn);
+                      m.vel.addScaledVector(TMP_TANGENT, -(jt / vt));
+                    }
+                    if (isSpinning || vt > 1.4) {
+                      TMP_TARGET_ANG.crossVectors(TMP_TANGENT, TMP_NORMAL).divideScalar(m.radius);
+                      m.angVel.lerp(TMP_TARGET_ANG, 0.25);
+                    }
+                  }
 
-                  if (isSpinning) {
-                    TMP_AXIS.crossVectors(TMP_NORMAL, TMP_TANGENT);
-                    m.angVel.addScaledVector(TMP_AXIS, 0.55);
+                  // Encourage clean cascading detachment in the upper hemisphere before 12 o'clock
+                  if (isSpinning && m.pos.y > 0.85 && vt > 1e-4) {
+                    m.vel.addScaledVector(TMP_TANGENT, -0.08);
+                  }
+
+                  // Subtle interior micro-rib roughness kick when spinning (zero viscosity when stopped)
+                  if (isSpinning && Math.abs(drumVel) > 1.2) {
+                    const relAngle = Math.atan2(m.pos.y, m.pos.x) + drumAngle;
+                    const ribWave = Math.sin(relAngle * 16);
+                    const kickScale = Math.min(1, Math.abs(drumVel) / 8) * 0.35;
+                    m.vel.addScaledVector(TMP_NORMAL, -Math.abs(ribWave) * kickScale * 0.45);
+                    m.vel.z += ribWave * Math.sin(i * 2.13 + relAngle * 3) * kickScale;
                   }
                 }
               }
             }
           }
 
-          // Contact-only damping & rest snap (free-falling marbles keep crisp near-zero air drag)
+          // Air drag + low-speed bottom-pile settle only (zero viscosity on steep side walls!)
           for (let i = 0; i < marbles.length; i += 1) {
             const m = marbles[i];
             if (m.isWinner && (extractActive || showWinnerInVitrine)) continue;
 
-            if (contactFlags[i] === 0) {
-              m.vel.multiplyScalar(airLinFactor);
-              m.angVel.multiplyScalar(airAngFactor);
-            } else {
-              m.vel.multiplyScalar(contactLinFactor);
-              m.angVel.multiplyScalar(contactAngFactor);
-              if (!isSpinning) {
-                if (m.vel.lengthSq() < 0.04) m.vel.set(0, 0, 0);
-                if (m.angVel.lengthSq() < 0.02) m.angVel.set(0, 0, 0);
+            m.vel.multiplyScalar(airLinFactor);
+            m.angVel.multiplyScalar(airAngFactor);
+
+            const angLenSq = m.angVel.lengthSq();
+            if (angLenSq > 196) {
+              m.angVel.multiplyScalar(14 / Math.sqrt(angLenSq));
+            }
+
+            if (!isSpinning && contactFlags[i] === 1) {
+              const velSq = m.vel.lengthSq();
+              const speed = Math.sqrt(velSq);
+              const maxRollAng = (speed / m.radius) * 1.1;
+              if (velSq < 0.08) {
+                m.angVel.multiplyScalar(idleAngKill);
+                if (m.angVel.lengthSq() < 0.04) m.angVel.set(0, 0, 0);
+              } else {
+                const angSpeed = m.angVel.length();
+                if (angSpeed > maxRollAng && angSpeed > 1e-4) {
+                  const targetAng = maxRollAng + (angSpeed - maxRollAng) * contactAngBrake;
+                  m.angVel.multiplyScalar(targetAng / angSpeed);
+                }
+              }
+
+              if (velSq < 1.5) {
+                m.vel.multiplyScalar(pileLinFactor);
+                m.angVel.multiplyScalar(pileAngFactor);
+                if (m.pos.y < -0.35) {
+                  if (m.vel.lengthSq() < 0.03) m.vel.set(0, 0, 0);
+                  if (m.angVel.lengthSq() < 0.02) m.angVel.set(0, 0, 0);
+                }
               }
             }
           }
@@ -1485,9 +1828,29 @@ export default function SphereCanvas({
           const m = marbles[i];
           if (m.isWinner && (extractActive || showWinnerInVitrine)) continue;
 
+          TMP_DIFF.subVectors(m.pos, m.prevPos);
+          const actualDist = TMP_DIFF.length();
+          const actualSpeed = actualDist / dt;
+
+          if (!isSpinning) {
+            if (idleStoppedSec > 0.9 || actualSpeed < 0.8) {
+              m.angVel.set(0, 0, 0);
+              if (idleStoppedSec > 0.9 && actualSpeed < 0.5 && m.pos.y < -0.4) {
+                m.vel.set(0, 0, 0);
+                m.pos.copy(m.prevPos);
+              }
+            } else {
+              const maxActualAng = actualSpeed / m.radius;
+              const curAng = m.angVel.length();
+              if (curAng > maxActualAng && curAng > 1e-4) {
+                m.angVel.multiplyScalar(maxActualAng / curAng);
+              }
+            }
+          }
+
           m.mesh.position.copy(m.pos);
           const angSpeed = m.angVel.length();
-          if (angSpeed > 0.006) {
+          if (angSpeed > 0.01) {
             TMP_AXIS.copy(m.angVel).divideScalar(angSpeed);
             TMP_QUAT.setFromAxisAngle(TMP_AXIS, angSpeed * dt);
             m.mesh.quaternion.premultiply(TMP_QUAT);
@@ -1522,6 +1885,7 @@ export default function SphereCanvas({
         renderer?.domElement.removeEventListener('pointercancel', onPointerUp);
         renderer?.domElement.removeEventListener('webglcontextlost', handleContextLost);
         textureCache.forEach((tex) => tex.dispose());
+        drumRoughnessTex.dispose();
         sealTex.dispose();
         geometriesToDispose.forEach((geo) => geo.dispose());
         materialsToDispose.forEach((mat) => mat.dispose());
