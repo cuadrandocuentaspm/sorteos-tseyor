@@ -1,0 +1,1029 @@
+'use client';
+
+import { useEffect, useMemo, useRef, useState } from 'react';
+import * as THREE from 'three';
+import type { DrawStatus, SpinMode } from '@/lib/types';
+
+export interface RemoteCrankState {
+  angle: number;
+  velocity: number;
+  updatedAt: number;
+}
+
+export interface SphereCanvasProps {
+  minNum: number;
+  maxNum: number;
+  excludedNumbers?: number[];
+  status: DrawStatus | 'idle';
+  spinMode: SpinMode;
+  bafflesEnabled?: boolean;
+  winnerNum: number | null;
+  animationStartMs: number | null;
+  animationDurationMs?: number;
+  serverTimeOffsetMs?: number;
+  interactive?: boolean;
+  remoteCrankState?: RemoteCrankState | null;
+  onCrankChange?: (angle: number, velocity: number) => void;
+  onAnimationComplete?: () => void;
+  compact?: boolean;
+  showTutorialHint?: boolean;
+}
+
+interface MarbleBody {
+  num: number;
+  mesh: THREE.Mesh;
+  pos: THREE.Vector3;
+  vel: THREE.Vector3;
+  angVel: THREE.Vector3;
+  radius: number;
+  isWinner: boolean;
+}
+
+const SPHERE_RADIUS = 2.28;
+const GRAVITY = -13.5;
+const BAFFLE_COUNT = 4;
+
+// Pre-allocated reusable math buffers (no GC churn & NEVER subScaledVector)
+const TMP_DIFF = new THREE.Vector3();
+const TMP_NORMAL = new THREE.Vector3();
+const TMP_REL_VEL = new THREE.Vector3();
+const TMP_TANGENT = new THREE.Vector3();
+const TMP_AXIS = new THREE.Vector3();
+const TMP_QUAT = new THREE.Quaternion();
+const TMP_TARGET_QUAT_A = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, 0));
+const TMP_TARGET_QUAT_B = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI, 0));
+const TMP_CAM_FORWARD = new THREE.Vector3(0, 0, 1);
+const TMP_LOCAL_Z = new THREE.Vector3();
+const TMP_BAFFLE_LOCAL = new THREE.Vector3();
+const TMP_BAFFLE_VEL = new THREE.Vector3();
+const TMP_PROJ_CENTER = new THREE.Vector3();
+const TMP_RAMP_PREV = new THREE.Vector3();
+const TMP_RAMP_POS = new THREE.Vector3();
+const TMP_RAMP_DIR = new THREE.Vector3();
+const UP_VEC = new THREE.Vector3(0, 1, 0);
+const WINNER_SCALE_VEC = new THREE.Vector3(1.55, 1.55, 1.55);
+
+// Prolonged 4-segment zigzag waypoints from sphere bottom outlet to showcase vitrine
+const ZIGZAG_WAYPOINTS = [
+  new THREE.Vector3(0, -SPHERE_RADIUS + 0.08, 0.12),
+  new THREE.Vector3(0, -2.58, 0.25),
+  new THREE.Vector3(-1.38, -2.98, 0.32),
+  new THREE.Vector3(1.28, -3.45, 0.36),
+  new THREE.Vector3(-1.12, -3.92, 0.4),
+  new THREE.Vector3(0.95, -4.34, 0.44),
+  new THREE.Vector3(0, -4.72, 0.56),
+];
+
+function createMarbleTexture(num: number): THREE.CanvasTexture {
+  const width = 256;
+  const height = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+
+  if (ctx) {
+    // Clean ceramic white base with subtle warm-cool shading
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
+    bgGrad.addColorStop(0, '#f8fafc');
+    bgGrad.addColorStop(0.5, '#ffffff');
+    bgGrad.addColorStop(1, '#e2e8f0');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, width, height);
+
+    // Subtle decorative equatorial sheen band (leaves white smooth zones between faces)
+    ctx.fillStyle = 'rgba(14, 165, 233, 0.07)';
+    ctx.fillRect(0, height * 0.42, width, height * 0.16);
+
+    // Draw two opposite numbered circular medallions (u = 0.25 and u = 0.75)
+    // With SphereGeometry UV mapping, u=0.25 faces +Z and u=0.75 faces -Z.
+    const label = String(num);
+    const fontSize = label.length >= 3 ? 28 : label.length === 2 ? 36 : 40;
+    const drawFace = (cx: number) => {
+      const cy = height / 2;
+      const r = 34;
+
+      // Outer sky-blue ring
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fillStyle = '#0284c7';
+      ctx.fill();
+
+      // Inner white medallion
+      ctx.beginPath();
+      ctx.arc(cx, cy, r - 5, 0, Math.PI * 2);
+      ctx.fillStyle = '#f8fafc';
+      ctx.fill();
+
+      // Bold number
+      ctx.fillStyle = '#082f49';
+      ctx.font = `800 ${fontSize}px system-ui, -apple-system, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, cx, cy + 2);
+    };
+
+    drawFace(width * 0.25);
+    drawFace(width * 0.75);
+  }
+
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.anisotropy = 4;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+function sampleZigzagPath(t: number, out: THREE.Vector3): void {
+  const clamped = Math.max(0, Math.min(1, t));
+  const segments = ZIGZAG_WAYPOINTS.length - 1;
+  const scaled = clamped * segments;
+  const idx = Math.min(segments - 1, Math.floor(scaled));
+  const localT = scaled - idx;
+  // Ease slightly through turns for natural rolling momentum
+  const smoothT = localT < 0.5 ? 2 * localT * localT : 1 - Math.pow(-2 * localT + 2, 2) / 2;
+  out.lerpVectors(ZIGZAG_WAYPOINTS[idx], ZIGZAG_WAYPOINTS[idx + 1], smoothT);
+
+  // Subtle vertical hop when turning corners (except at final cradle)
+  if (idx >= 1 && idx < segments - 1) {
+    const hop = Math.sin(localT * Math.PI) * 0.08;
+    out.y += hop;
+  }
+}
+
+export default function SphereCanvas({
+  minNum,
+  maxNum,
+  excludedNumbers = [],
+  status,
+  spinMode,
+  bafflesEnabled = true,
+  winnerNum,
+  animationStartMs,
+  animationDurationMs = 6000,
+  serverTimeOffsetMs = 0,
+  interactive = false,
+  remoteCrankState = null,
+  onCrankChange,
+  onAnimationComplete,
+  compact = false,
+  showTutorialHint = true,
+}: SphereCanvasProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [webglFailed, setWebglFailed] = useState(false);
+  const [hasDragged, setHasDragged] = useState(false);
+
+  const eligibleNumbers = useMemo(() => {
+    const excludedSet = new Set(excludedNumbers);
+    const list: number[] = [];
+    const safeMin = Math.max(0, Math.floor(minNum));
+    const safeMax = Math.max(safeMin + 1, Math.min(safeMin + 199, Math.floor(maxNum)));
+    for (let n = safeMin; n <= safeMax; n += 1) {
+      if (!excludedSet.has(n)) list.push(n);
+    }
+    return list;
+  }, [minNum, maxNum, excludedNumbers]);
+
+  const poolKey = useMemo(() => eligibleNumbers.join(','), [eligibleNumbers]);
+
+  // Mutable live props ref so the Three.js RAF loop reads fresh values without rebuilding scene
+  const livePropsRef = useRef({
+    status,
+    spinMode,
+    bafflesEnabled,
+    winnerNum,
+    animationStartMs,
+    animationDurationMs,
+    serverTimeOffsetMs,
+    interactive,
+    remoteCrankState,
+    onCrankChange,
+    onAnimationComplete,
+  });
+
+  useEffect(() => {
+    livePropsRef.current = {
+      status,
+      spinMode,
+      bafflesEnabled,
+      winnerNum,
+      animationStartMs,
+      animationDurationMs,
+      serverTimeOffsetMs,
+      interactive,
+      remoteCrankState,
+      onCrankChange,
+      onAnimationComplete,
+    };
+  }, [
+    status,
+    spinMode,
+    bafflesEnabled,
+    winnerNum,
+    animationStartMs,
+    animationDurationMs,
+    serverTimeOffsetMs,
+    interactive,
+    remoteCrankState,
+    onCrankChange,
+    onAnimationComplete,
+  ]);
+
+  const canDrag = interactive && spinMode === 'manual' && (status === 'running' || status === 'idle' || status === 'draft');
+  const shouldShowHint =
+    showTutorialHint &&
+    canDrag &&
+    !hasDragged &&
+    spinMode === 'manual' &&
+    animationStartMs === null;
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    let disposed = false;
+    let rafId = 0;
+    let renderer: THREE.WebGLRenderer | null = null;
+    const textureCache = new Map<number, THREE.CanvasTexture>();
+    const geometriesToDispose: THREE.BufferGeometry[] = [];
+    const materialsToDispose: THREE.Material[] = [];
+
+    const handleContextLost = (e: Event) => {
+      e.preventDefault();
+      if (!disposed) setWebglFailed(true);
+    };
+
+    try {
+      const scene = new THREE.Scene();
+
+      const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
+      camera.position.set(0.55, -0.75, 11.4);
+      camera.lookAt(0.2, -1.25, 0);
+
+      renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        alpha: true,
+        powerPreference: 'high-performance',
+      });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.12;
+      renderer.domElement.style.display = 'block';
+      renderer.domElement.style.width = '100%';
+      renderer.domElement.style.height = '100%';
+      renderer.domElement.style.touchAction = 'none';
+      renderer.domElement.addEventListener('webglcontextlost', handleContextLost, false);
+
+      container.innerHTML = '';
+      container.appendChild(renderer.domElement);
+
+      // Lighting tailored for translucent blue glass + white ceramic marbles
+      const hemiLight = new THREE.HemisphereLight(0xe0f2fe, 0x0c2d57, 1.4);
+      scene.add(hemiLight);
+
+      const keyLight = new THREE.DirectionalLight(0xffffff, 2.2);
+      keyLight.position.set(5.5, 7, 8);
+      scene.add(keyLight);
+
+      const rimLight = new THREE.DirectionalLight(0x38bdf8, 1.6);
+      rimLight.position.set(-6, 3, -5);
+      scene.add(rimLight);
+
+      const bottomFill = new THREE.DirectionalLight(0x7dd3fc, 0.9);
+      bottomFill.position.set(0, -6, 5);
+      scene.add(bottomFill);
+
+      // --- Rotating drum group (NO exterior cage!) ---
+      const drumGroup = new THREE.Group();
+      scene.add(drumGroup);
+
+      // Translucent blue glass sphere (no transmission for fast mobile WebGL)
+      const sphereGeo = new THREE.SphereGeometry(SPHERE_RADIUS, 44, 32);
+      geometriesToDispose.push(sphereGeo);
+      const sphereMat = new THREE.MeshPhysicalMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.21,
+        roughness: 0.14,
+        metalness: 0.06,
+        clearcoat: 0.85,
+        clearcoatRoughness: 0.12,
+        depthWrite: false,
+        side: THREE.FrontSide,
+      });
+      materialsToDispose.push(sphereMat);
+      const sphereMesh = new THREE.Mesh(sphereGeo, sphereMat);
+      sphereMesh.renderOrder = 3;
+      drumGroup.add(sphereMesh);
+
+      // Subtle inner back-face tint for depth
+      const innerSphereMat = new THREE.MeshBasicMaterial({
+        color: 0x0284c7,
+        transparent: true,
+        opacity: 0.09,
+        depthWrite: false,
+        side: THREE.BackSide,
+      });
+      materialsToDispose.push(innerSphereMat);
+      const innerSphereMesh = new THREE.Mesh(sphereGeo, innerSphereMat);
+      innerSphereMesh.renderOrder = 0;
+      drumGroup.add(innerSphereMesh);
+
+      // Subtle specular equatorial halo ring (acrylic seam, NOT a cage)
+      const seamGeo = new THREE.TorusGeometry(SPHERE_RADIUS + 0.015, 0.018, 12, 64);
+      geometriesToDispose.push(seamGeo);
+      const seamMat = new THREE.MeshBasicMaterial({
+        color: 0xbae6fd,
+        transparent: true,
+        opacity: 0.28,
+        depthWrite: false,
+      });
+      materialsToDispose.push(seamMat);
+      const seamRing = new THREE.Mesh(seamGeo, seamMat);
+      seamRing.rotation.y = Math.PI / 2;
+      drumGroup.add(seamRing);
+
+      // Discrete interior baffles (conmutable via bafflesEnabled)
+      const baffleGroup = new THREE.Group();
+      drumGroup.add(baffleGroup);
+      const baffleGeo = new THREE.BoxGeometry(SPHERE_RADIUS * 1.15, 0.34, 0.075);
+      geometriesToDispose.push(baffleGeo);
+      const baffleMat = new THREE.MeshStandardMaterial({
+        color: 0x7dd3fc,
+        transparent: true,
+        opacity: 0.42,
+        roughness: 0.25,
+        metalness: 0.15,
+      });
+      materialsToDispose.push(baffleMat);
+      const baffleAngles: number[] = [];
+      for (let i = 0; i < BAFFLE_COUNT; i += 1) {
+        const theta = (i / BAFFLE_COUNT) * Math.PI * 2;
+        baffleAngles.push(theta);
+        const baffle = new THREE.Mesh(baffleGeo, baffleMat);
+        const r = SPHERE_RADIUS - 0.22;
+        baffle.position.set(0, Math.sin(theta) * r, Math.cos(theta) * r);
+        baffle.rotation.x = -theta;
+        baffleGroup.add(baffle);
+      }
+
+      // Metallic axle hubs (strictly on left/right sides)
+      const metalMat = new THREE.MeshStandardMaterial({
+        color: 0xcbd5e1,
+        roughness: 0.26,
+        metalness: 0.85,
+      });
+      const darkMetalMat = new THREE.MeshStandardMaterial({
+        color: 0x1e293b,
+        roughness: 0.42,
+        metalness: 0.72,
+      });
+      const gripMat = new THREE.MeshStandardMaterial({
+        color: 0x0ea5e9,
+        roughness: 0.25,
+        metalness: 0.2,
+      });
+      materialsToDispose.push(metalMat, darkMetalMat, gripMat);
+
+      const hubGeo = new THREE.CylinderGeometry(0.18, 0.22, 0.24, 24);
+      geometriesToDispose.push(hubGeo);
+      const leftHub = new THREE.Mesh(hubGeo, metalMat);
+      leftHub.rotation.z = Math.PI / 2;
+      leftHub.position.set(-SPHERE_RADIUS - 0.08, 0, 0);
+      drumGroup.add(leftHub);
+
+      const rightHub = new THREE.Mesh(hubGeo, metalMat);
+      rightHub.rotation.z = Math.PI / 2;
+      rightHub.position.set(SPHERE_RADIUS + 0.08, 0, 0);
+      drumGroup.add(rightHub);
+
+      // --- Right-hand Crank coupled 1:1 to drumGroup.rotation.x ---
+      const crankGroup = new THREE.Group();
+      crankGroup.position.set(SPHERE_RADIUS + 0.16, 0, 0);
+      drumGroup.add(crankGroup);
+
+      const axleGeo = new THREE.CylinderGeometry(0.085, 0.085, 0.92, 18);
+      geometriesToDispose.push(axleGeo);
+      const axleMesh = new THREE.Mesh(axleGeo, metalMat);
+      axleMesh.rotation.z = Math.PI / 2;
+      axleMesh.position.set(0.42, 0, 0);
+      crankGroup.add(axleMesh);
+
+      const armGeo = new THREE.BoxGeometry(0.11, 1.32, 0.14);
+      geometriesToDispose.push(armGeo);
+      const armMesh = new THREE.Mesh(armGeo, metalMat);
+      armMesh.position.set(0.9, 0.58, 0);
+      crankGroup.add(armMesh);
+
+      const armCapGeo = new THREE.CylinderGeometry(0.1, 0.1, 0.15, 16);
+      geometriesToDispose.push(armCapGeo);
+      const armTopCap = new THREE.Mesh(armCapGeo, metalMat);
+      armTopCap.rotation.z = Math.PI / 2;
+      armTopCap.position.set(0.9, 1.24, 0);
+      crankGroup.add(armTopCap);
+
+      const gripGeo = new THREE.CylinderGeometry(0.145, 0.125, 0.68, 22);
+      geometriesToDispose.push(gripGeo);
+      const gripMesh = new THREE.Mesh(gripGeo, gripMat);
+      gripMesh.rotation.z = Math.PI / 2;
+      gripMesh.position.set(1.28, 1.24, 0);
+      crankGroup.add(gripMesh);
+
+      // --- Minimalist support frame (strictly outside sphere sides) ---
+      const standPostGeo = new THREE.CylinderGeometry(0.09, 0.13, 4.9, 16);
+      geometriesToDispose.push(standPostGeo);
+
+      const leftPost = new THREE.Mesh(standPostGeo, darkMetalMat);
+      leftPost.position.set(-SPHERE_RADIUS - 0.42, -2.4, 0);
+      scene.add(leftPost);
+
+      const rightPost = new THREE.Mesh(standPostGeo, darkMetalMat);
+      rightPost.position.set(SPHERE_RADIUS + 0.42, -2.4, 0);
+      scene.add(rightPost);
+
+      const bearingGeo = new THREE.TorusGeometry(0.18, 0.055, 12, 24);
+      geometriesToDispose.push(bearingGeo);
+      const leftBearing = new THREE.Mesh(bearingGeo, metalMat);
+      leftBearing.rotation.y = Math.PI / 2;
+      leftBearing.position.set(-SPHERE_RADIUS - 0.42, 0, 0);
+      scene.add(leftBearing);
+
+      const rightBearing = new THREE.Mesh(bearingGeo, metalMat);
+      rightBearing.rotation.y = Math.PI / 2;
+      rightBearing.position.set(SPHERE_RADIUS + 0.42, 0, 0);
+      scene.add(rightBearing);
+
+      const baseGeo = new THREE.BoxGeometry((SPHERE_RADIUS + 0.72) * 2, 0.18, 1.85);
+      geometriesToDispose.push(baseGeo);
+      const baseMesh = new THREE.Mesh(baseGeo, darkMetalMat);
+      baseMesh.position.set(0, -4.98, 0.25);
+      scene.add(baseMesh);
+
+      // --- Outlet funnel + prolonged Zigzag acrylic ramp ---
+      const rampMat = new THREE.MeshPhysicalMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.26,
+        roughness: 0.18,
+        metalness: 0.1,
+        depthWrite: false,
+      });
+      const railMat = new THREE.MeshStandardMaterial({
+        color: 0xbae6fd,
+        transparent: true,
+        opacity: 0.52,
+        roughness: 0.2,
+        metalness: 0.45,
+      });
+      materialsToDispose.push(rampMat, railMat);
+
+      for (let i = 0; i < ZIGZAG_WAYPOINTS.length - 1; i += 1) {
+        const a = ZIGZAG_WAYPOINTS[i];
+        const b = ZIGZAG_WAYPOINTS[i + 1];
+        const mid = new THREE.Vector3().addVectors(a, b).multiplyScalar(0.5);
+        const segVec = new THREE.Vector3().subVectors(b, a);
+        const len = segVec.length();
+
+        const segGeo = new THREE.BoxGeometry(0.46, len + 0.08, 0.1);
+        geometriesToDispose.push(segGeo);
+        const segMesh = new THREE.Mesh(segGeo, rampMat);
+        segMesh.position.copy(mid);
+        segMesh.position.y -= 0.18;
+        segMesh.quaternion.setFromUnitVectors(UP_VEC, segVec.clone().normalize());
+        scene.add(segMesh);
+
+        // Subtle side guide rail along the front edge
+        const railGeo = new THREE.CylinderGeometry(0.025, 0.025, len, 10);
+        geometriesToDispose.push(railGeo);
+        const rail = new THREE.Mesh(railGeo, railMat);
+        rail.position.copy(mid);
+        rail.position.y -= 0.16;
+        rail.position.z += 0.1;
+        rail.quaternion.setFromUnitVectors(UP_VEC, segVec.clone().normalize());
+        scene.add(rail);
+      }
+
+      // Showcase vitrine cradle at the bottom center
+      const cradleGeo = new THREE.CylinderGeometry(0.56, 0.64, 0.14, 32);
+      geometriesToDispose.push(cradleGeo);
+      const cradleMat = new THREE.MeshStandardMaterial({
+        color: 0x0ea5e9,
+        emissive: 0x0369a1,
+        emissiveIntensity: 0.45,
+        roughness: 0.2,
+        metalness: 0.55,
+      });
+      materialsToDispose.push(cradleMat);
+      const cradleMesh = new THREE.Mesh(cradleGeo, cradleMat);
+      cradleMesh.position.set(0, -5.06, 0.56);
+      scene.add(cradleMesh);
+
+      const glassRimGeo = new THREE.TorusGeometry(0.58, 0.028, 12, 36);
+      geometriesToDispose.push(glassRimGeo);
+      const glassRimMesh = new THREE.Mesh(glassRimGeo, railMat);
+      glassRimMesh.rotation.x = Math.PI / 2;
+      glassRimMesh.position.set(0, -4.96, 0.56);
+      scene.add(glassRimMesh);
+
+      // --- Double-sided marbles ---
+      const count = eligibleNumbers.length;
+      const marbleRadius = Math.max(0.165, Math.min(0.32, 1.02 / Math.cbrt(Math.max(count, 8))));
+      const marbleGeo = new THREE.SphereGeometry(marbleRadius, 22, 18);
+      geometriesToDispose.push(marbleGeo);
+
+      const marbles: MarbleBody[] = [];
+      for (let i = 0; i < count; i += 1) {
+        const num = eligibleNumbers[i];
+        const texture = createMarbleTexture(num);
+        textureCache.set(num, texture);
+
+        const mat = new THREE.MeshStandardMaterial({
+          map: texture,
+          roughness: 0.22,
+          metalness: 0.05,
+        });
+        materialsToDispose.push(mat);
+
+        const mesh = new THREE.Mesh(marbleGeo, mat);
+        mesh.renderOrder = 2;
+
+        // Seed marbles neatly in the lower hemisphere without overlap
+        const layerAngle = i * 2.39996;
+        const dist = 0.25 + Math.sqrt((i + 0.5) / Math.max(count, 1)) * (SPHERE_RADIUS - marbleRadius - 0.35);
+        const px = Math.cos(layerAngle) * dist * 0.85;
+        const pz = Math.sin(layerAngle) * dist * 0.85;
+        const py = -Math.sqrt(Math.max(0, (SPHERE_RADIUS - marbleRadius - 0.2) ** 2 - px * px - pz * pz)) * 0.72 + (i % 3) * 0.14;
+
+        mesh.position.set(px, Math.min(py, -0.15), pz);
+        // Align marble face casually forward at rest
+        mesh.rotation.set(0, (i % 2 === 0 ? 0 : Math.PI) + (i % 5) * 0.12, 0);
+        scene.add(mesh);
+
+        marbles.push({
+          num,
+          mesh,
+          pos: mesh.position.clone(),
+          vel: new THREE.Vector3(0, 0, 0),
+          angVel: new THREE.Vector3(0, 0, 0),
+          radius: marbleRadius,
+          isWinner: false,
+        });
+      }
+
+      // --- State variables for drum spin, pointer drag, and extraction ---
+      let drumAngle = 0;
+      let drumVel = 0;
+      let lastRemoteTs = 0;
+      let isDragging = false;
+      let lastDragAngle = 0;
+      let lastBroadcastMs = 0;
+      let animationCompletedFired = false;
+      let lastAnimStartSeen: number | null = null;
+
+      const getPointerAngleAroundDrum = (clientX: number, clientY: number): number => {
+        const rect = renderer!.domElement.getBoundingClientRect();
+        TMP_PROJ_CENTER.set(0, 0, 0).project(camera);
+        const centerX = rect.left + (TMP_PROJ_CENTER.x * 0.5 + 0.5) * rect.width;
+        const centerY = rect.top + (-TMP_PROJ_CENTER.y * 0.5 + 0.5) * rect.height;
+        return Math.atan2(clientY - centerY, clientX - centerX);
+      };
+
+      const onPointerDown = (e: PointerEvent) => {
+        const p = livePropsRef.current;
+        const allow =
+          p.interactive &&
+          p.spinMode === 'manual' &&
+          (p.status === 'running' || p.status === 'idle' || p.status === 'draft');
+        if (!allow) return;
+        isDragging = true;
+        setHasDragged(true);
+        lastDragAngle = getPointerAngleAroundDrum(e.clientX, e.clientY);
+        renderer!.domElement.setPointerCapture(e.pointerId);
+      };
+
+      const onPointerMove = (e: PointerEvent) => {
+        if (!isDragging) return;
+        const angle = getPointerAngleAroundDrum(e.clientX, e.clientY);
+        let delta = angle - lastDragAngle;
+        // Wrap angle delta into [-PI, PI]
+        if (delta > Math.PI) delta -= Math.PI * 2;
+        if (delta < -Math.PI) delta += Math.PI * 2;
+        lastDragAngle = angle;
+
+        // Visual sense match: dragging clockwise (delta > 0 in screen coords with Y down)
+        // rotates the crank handle & drum in the exact same direction.
+        drumAngle += delta;
+        drumVel = THREE.MathUtils.clamp(delta * 42, -16, 16);
+
+        const now = performance.now();
+        if (livePropsRef.current.onCrankChange && now - lastBroadcastMs > 35) {
+          lastBroadcastMs = now;
+          livePropsRef.current.onCrankChange(drumAngle, drumVel);
+        }
+      };
+
+      const onPointerUp = (e: PointerEvent) => {
+        if (!isDragging) return;
+        isDragging = false;
+        try {
+          renderer!.domElement.releasePointerCapture(e.pointerId);
+        } catch {
+          // ignore if capture already released
+        }
+        if (livePropsRef.current.onCrankChange) {
+          livePropsRef.current.onCrankChange(drumAngle, drumVel);
+        }
+      };
+
+      renderer.domElement.addEventListener('pointerdown', onPointerDown);
+      renderer.domElement.addEventListener('pointermove', onPointerMove);
+      renderer.domElement.addEventListener('pointerup', onPointerUp);
+      renderer.domElement.addEventListener('pointercancel', onPointerUp);
+
+      // ResizeObserver guard (handles 0-size containers safely)
+      const updateSize = () => {
+        if (!container || !renderer) return;
+        const w = container.clientWidth;
+        const h = container.clientHeight;
+        if (w <= 0 || h <= 0) return;
+        camera.aspect = w / h;
+        // Pull camera slightly back on narrow mobile portrait screens so crank stays visible
+        camera.position.z = w < 460 ? 13.4 : w < 640 ? 12.2 : 11.4;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h, false);
+      };
+
+      updateSize();
+      const resizeObserver = new ResizeObserver(() => updateSize());
+      resizeObserver.observe(container);
+
+      // --- Main animation & physics loop ---
+      let lastFrameTime = performance.now();
+
+      const tick = (nowPerf: number) => {
+        if (disposed || !renderer) return;
+        rafId = requestAnimationFrame(tick);
+
+        const dt = Math.min(0.033, Math.max(0.004, (nowPerf - lastFrameTime) / 1000));
+        lastFrameTime = nowPerf;
+
+        const props = livePropsRef.current;
+        baffleGroup.visible = Boolean(props.bafflesEnabled);
+
+        if (props.animationStartMs !== lastAnimStartSeen) {
+          lastAnimStartSeen = props.animationStartMs;
+          animationCompletedFired = false;
+        }
+
+        // Apply remote crank sync for non-dragging spectators/moderators
+        if (!isDragging && props.remoteCrankState && props.remoteCrankState.updatedAt > lastRemoteTs) {
+          lastRemoteTs = props.remoteCrankState.updatedAt;
+          drumAngle = THREE.MathUtils.lerp(drumAngle, props.remoteCrankState.angle, 0.55);
+          drumVel = props.remoteCrankState.velocity;
+        }
+
+        const isRunning = props.status === 'running';
+        const isAutoRunning = isRunning && props.spinMode === 'auto';
+        const isExtracting =
+          isRunning && props.animationStartMs !== null && props.winnerNum !== null;
+        const isCompleted =
+          (props.status === 'completed' || props.status === 'closed') &&
+          props.winnerNum !== null;
+
+        let extractProgress = 0;
+        let showWinnerInVitrine = isCompleted;
+
+        if (isExtracting && props.animationStartMs !== null) {
+          const syncedNow = Date.now() + props.serverTimeOffsetMs;
+          const elapsed = Math.max(0, syncedNow - props.animationStartMs);
+          const total = Math.max(2500, props.animationDurationMs);
+          const spinOnlyEnd = props.spinMode === 'auto' ? total * 0.34 : total * 0.08;
+          const rampDuration = total - spinOnlyEnd;
+
+          if (elapsed >= spinOnlyEnd) {
+            extractProgress = Math.min(1, (elapsed - spinOnlyEnd) / Math.max(1000, rampDuration));
+            if (extractProgress >= 1) {
+              showWinnerInVitrine = true;
+              if (!animationCompletedFired && props.onAnimationComplete) {
+                animationCompletedFired = true;
+                props.onAnimationComplete();
+              }
+            }
+          }
+        }
+
+        // Drive drum angular velocity
+        if (isAutoRunning && extractProgress < 0.7) {
+          // Smooth accelerated spin during auto mode, easing down once ball drops
+          const targetVel = extractProgress < 0.05 ? 6.8 : 2.1;
+          drumVel = THREE.MathUtils.lerp(drumVel, targetVel, dt * 3.5);
+          drumAngle += drumVel * dt;
+        } else if (!isDragging) {
+          // Strong idle damping + zero cut so drum never drifts on its own
+          const damping = isRunning ? 0.945 : 0.86;
+          drumVel *= Math.pow(damping, dt * 60);
+          if (Math.abs(drumVel) < 0.008) {
+            drumVel = 0;
+          }
+          drumAngle += drumVel * dt;
+        }
+
+        drumGroup.rotation.x = drumAngle;
+
+        const winnerBody =
+          props.winnerNum !== null
+            ? marbles.find((m) => m.num === props.winnerNum) ?? null
+            : null;
+
+        const isActivePhysics = isRunning || Math.abs(drumVel) > 0.02;
+
+        // --- Marble physics ---
+        for (let i = 0; i < marbles.length; i += 1) {
+          const m = marbles[i];
+          m.isWinner = Boolean(winnerBody && m === winnerBody);
+
+          if (m.isWinner && (extractProgress > 0 || showWinnerInVitrine)) {
+            if (showWinnerInVitrine) {
+              // Seated smoothly in showcase cradle + orient nearer numbered face toward camera (+Z)
+              TMP_RAMP_POS.copy(ZIGZAG_WAYPOINTS[ZIGZAG_WAYPOINTS.length - 1]);
+              m.pos.lerp(TMP_RAMP_POS, Math.min(1, dt * 8));
+              m.mesh.position.copy(m.pos);
+              // Scale winner slightly in vitrine for crisp legibility
+              m.mesh.scale.lerp(WINNER_SCALE_VEC, Math.min(1, dt * 7));
+
+              TMP_LOCAL_Z.set(0, 0, 1).applyQuaternion(m.mesh.quaternion);
+              const dotFront = TMP_LOCAL_Z.dot(TMP_CAM_FORWARD);
+              const targetQuat = dotFront >= 0 ? TMP_TARGET_QUAT_A : TMP_TARGET_QUAT_B;
+              m.mesh.quaternion.slerp(targetQuat, Math.min(1, dt * 6.5));
+            } else {
+              // Travel down prolonged zigzag ramp with rolling spin
+              sampleZigzagPath(Math.max(0, extractProgress - 0.015), TMP_RAMP_PREV);
+              sampleZigzagPath(extractProgress, TMP_RAMP_POS);
+              m.pos.copy(TMP_RAMP_POS);
+              m.mesh.position.copy(m.pos);
+              // Grow gently as it approaches the vitrine
+              const targetScale = 1.0 + extractProgress * 0.55;
+              m.mesh.scale.setScalar(targetScale);
+
+              TMP_RAMP_DIR.subVectors(TMP_RAMP_POS, TMP_RAMP_PREV);
+              const dist = TMP_RAMP_DIR.length();
+              if (dist > 0.0001) {
+                TMP_RAMP_DIR.divideScalar(dist);
+                TMP_AXIS.crossVectors(UP_VEC, TMP_RAMP_DIR).normalize();
+                if (TMP_AXIS.lengthSq() > 0.0001) {
+                  TMP_QUAT.setFromAxisAngle(TMP_AXIS, (dist / m.radius) * 0.85);
+                  m.mesh.quaternion.premultiply(TMP_QUAT);
+                }
+              }
+
+              // Begin interpolating toward numbered face during the final 16% of ramp
+              if (extractProgress > 0.84) {
+                TMP_LOCAL_Z.set(0, 0, 1).applyQuaternion(m.mesh.quaternion);
+                const targetQuat =
+                  TMP_LOCAL_Z.dot(TMP_CAM_FORWARD) >= 0 ? TMP_TARGET_QUAT_A : TMP_TARGET_QUAT_B;
+                m.mesh.quaternion.slerp(targetQuat, Math.min(1, dt * 7));
+              }
+            }
+            continue;
+          }
+
+          // Keep non-winning marbles inside sphere at natural scale
+          m.mesh.scale.setScalar(1);
+
+          // Apply gravity
+          m.vel.y += GRAVITY * dt;
+
+          // Subtle random horizontal agitation when spinning hard for genuine mixing
+          if (Math.abs(drumVel) > 1.2) {
+            const agit = Math.min(4.0, Math.abs(drumVel) * 0.55);
+            m.vel.x += Math.sin(nowPerf * 0.008 + i * 1.7) * agit * dt;
+            m.vel.z += Math.cos(nowPerf * 0.007 + i * 2.3) * agit * dt;
+          }
+
+          m.pos.addScaledVector(m.vel, dt);
+
+          // Sphere inner wall containment (radius minus marble radius)
+          const maxDist = SPHERE_RADIUS - m.radius - 0.03;
+          const distSq = m.pos.lengthSq();
+          if (distSq > maxDist * maxDist) {
+            const dist = Math.sqrt(distSq);
+            TMP_NORMAL.copy(m.pos).divideScalar(dist);
+            m.pos.copy(TMP_NORMAL).multiplyScalar(maxDist);
+
+            // Wall linear velocity from drum rotation around X axis: omega = (drumVel, 0, 0)
+            const wallVelY = -drumVel * m.pos.z;
+            const wallVelZ = drumVel * m.pos.y;
+            TMP_REL_VEL.set(m.vel.x, m.vel.y - wallVelY, m.vel.z - wallVelZ);
+
+            const vn = TMP_REL_VEL.dot(TMP_NORMAL);
+            if (vn > 0) {
+              // Bounce with modest restitution
+              const restitution = isActivePhysics ? 0.36 : 0.06;
+              m.vel.addScaledVector(TMP_NORMAL, -(1 + restitution) * vn);
+            }
+
+            // Wall friction transfers drum spin into marble lift & rotation
+            const friction = isActivePhysics ? 0.14 : 0.25;
+            TMP_TANGENT.copy(TMP_REL_VEL).addScaledVector(TMP_NORMAL, -vn);
+            m.vel.addScaledVector(TMP_TANGENT, -friction);
+
+            if (isActivePhysics) {
+              TMP_AXIS.crossVectors(TMP_NORMAL, TMP_TANGENT);
+              m.angVel.addScaledVector(TMP_AXIS, 0.35);
+            }
+          }
+
+          // Interior baffle impulse collisions (lifting marbles cleanly when drum turns)
+          if (props.bafflesEnabled && Math.abs(drumVel) > 0.08) {
+            for (let b = 0; b < baffleAngles.length; b += 1) {
+              const theta = baffleAngles[b] + drumAngle;
+              const by = Math.sin(theta) * (SPHERE_RADIUS - 0.22);
+              const bz = Math.cos(theta) * (SPHERE_RADIUS - 0.22);
+              TMP_BAFFLE_LOCAL.set(m.pos.x, m.pos.y - by, m.pos.z - bz);
+              const d = TMP_BAFFLE_LOCAL.length();
+              const hitR = m.radius + 0.16;
+              if (d < hitR && Math.abs(m.pos.x) < SPHERE_RADIUS * 0.58) {
+                TMP_NORMAL.set(0, -Math.sin(theta), -Math.cos(theta)).normalize();
+                TMP_BAFFLE_VEL.set(0, -drumVel * bz, drumVel * by);
+                m.vel.lerp(TMP_BAFFLE_VEL, 0.36);
+                m.vel.addScaledVector(TMP_NORMAL, Math.abs(drumVel) * 0.42);
+                m.pos.addScaledVector(TMP_NORMAL, (hitR - d) * 0.45);
+              }
+            }
+          }
+
+          // Damping — strong in idle so marbles settle with zero drift
+          const linDamp = isActivePhysics ? 0.988 : 0.84;
+          const angDamp = isActivePhysics ? 0.96 : 0.78;
+          m.vel.multiplyScalar(Math.pow(linDamp, dt * 60));
+          m.angVel.multiplyScalar(Math.pow(angDamp, dt * 60));
+
+          if (!isActivePhysics) {
+            if (m.vel.lengthSq() < 0.00018) m.vel.set(0, 0, 0);
+            if (m.angVel.lengthSq() < 0.00025) m.angVel.set(0, 0, 0);
+          }
+
+          m.mesh.position.copy(m.pos);
+          const angSpeed = m.angVel.length();
+          if (angSpeed > 0.004) {
+            TMP_AXIS.copy(m.angVel).divideScalar(angSpeed);
+            TMP_QUAT.setFromAxisAngle(TMP_AXIS, angSpeed * dt);
+            m.mesh.quaternion.premultiply(TMP_QUAT);
+          }
+        }
+
+        // --- Marble-marble elastic collisions (strictly addScaledVector, NEVER subScaledVector) ---
+        for (let i = 0; i < marbles.length; i += 1) {
+          const a = marbles[i];
+          if (a.isWinner && (extractProgress > 0 || showWinnerInVitrine)) continue;
+
+          for (let j = i + 1; j < marbles.length; j += 1) {
+            const b = marbles[j];
+            if (b.isWinner && (extractProgress > 0 || showWinnerInVitrine)) continue;
+
+            TMP_DIFF.subVectors(b.pos, a.pos);
+            const minDist = a.radius + b.radius + 0.006;
+            const distSq = TMP_DIFF.lengthSq();
+            if (distSq > 0.000001 && distSq < minDist * minDist) {
+              const dist = Math.sqrt(distSq);
+              TMP_NORMAL.copy(TMP_DIFF).divideScalar(dist);
+              const overlap = (minDist - dist) * 0.5;
+
+              a.pos.addScaledVector(TMP_NORMAL, -overlap);
+              b.pos.addScaledVector(TMP_NORMAL, overlap);
+
+              TMP_REL_VEL.subVectors(b.vel, a.vel);
+              const vn = TMP_REL_VEL.dot(TMP_NORMAL);
+              if (vn < 0) {
+                const restitution = isActivePhysics ? 0.48 : 0.05;
+                const impulse = -(1 + restitution) * vn * 0.5;
+                a.vel.addScaledVector(TMP_NORMAL, -impulse);
+                b.vel.addScaledVector(TMP_NORMAL, impulse);
+              }
+
+              a.mesh.position.copy(a.pos);
+              b.mesh.position.copy(b.pos);
+            }
+          }
+        }
+
+        renderer.render(scene, camera);
+      };
+
+      rafId = requestAnimationFrame(tick);
+
+      return () => {
+        disposed = true;
+        cancelAnimationFrame(rafId);
+        resizeObserver.disconnect();
+        renderer?.domElement.removeEventListener('pointerdown', onPointerDown);
+        renderer?.domElement.removeEventListener('pointermove', onPointerMove);
+        renderer?.domElement.removeEventListener('pointerup', onPointerUp);
+        renderer?.domElement.removeEventListener('pointercancel', onPointerUp);
+        renderer?.domElement.removeEventListener('webglcontextlost', handleContextLost);
+        textureCache.forEach((tex) => tex.dispose());
+        geometriesToDispose.forEach((geo) => geo.dispose());
+        materialsToDispose.forEach((mat) => mat.dispose());
+        renderer?.dispose();
+      };
+    } catch {
+      if (!disposed) setWebglFailed(true);
+      return () => {
+        disposed = true;
+        cancelAnimationFrame(rafId);
+      };
+    }
+  }, [poolKey, eligibleNumbers]);
+
+  if (webglFailed) {
+    return (
+      <div
+        className={`relative flex w-full flex-col items-center justify-center rounded-3xl border border-sky-400/25 bg-slate-900/70 p-8 text-center ${
+          compact ? 'h-[360px]' : 'h-[430px] sm:h-[500px]'
+        }`}
+      >
+        <div className="mb-4 flex h-32 w-32 items-center justify-center rounded-full border-2 border-sky-300/60 bg-gradient-to-br from-sky-400/30 to-blue-900/80 shadow-xl">
+          <div className="flex h-16 w-16 items-center justify-center rounded-full border-4 border-sky-500 bg-slate-50 text-2xl font-extrabold text-slate-900">
+            {winnerNum !== null && (status === 'completed' || status === 'closed') ? winnerNum : '?'}
+          </div>
+        </div>
+        <p className="text-sm font-medium text-sky-200">
+          Vista 2D alternativa (WebGL no disponible en este dispositivo)
+        </p>
+        <p className="mt-1 text-xs text-slate-400">
+          Rango activo: {minNum}–{maxNum} · {eligibleNumbers.length} bolas elegibles
+        </p>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={`relative w-full overflow-hidden rounded-3xl border border-sky-400/20 bg-[radial-gradient(circle_at_50%_38%,rgba(14,165,233,0.18),rgba(6,18,36,0.92)_72%)] shadow-[0_24px_60px_rgba(2,12,27,0.65)] ${
+        compact ? 'h-[380px] sm:h-[430px]' : 'h-[430px] sm:h-[520px]'
+      }`}
+    >
+      <div
+        ref={containerRef}
+        className={`h-full w-full ${canDrag ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'}`}
+        aria-label="Bombo 3D de sorteos con manivela lateral derecha"
+      />
+
+      {/* Micro-animation tutorial overlay for manual mode */}
+      {shouldShowHint && (
+        <div className="pointer-events-none absolute inset-x-0 top-5 flex justify-center px-4">
+          <div className="flex items-center gap-2.5 rounded-full border border-sky-300/35 bg-slate-950/75 px-4 py-2 text-xs font-medium text-sky-100 shadow-lg backdrop-blur-md sm:text-sm">
+            <svg
+              viewBox="0 0 36 36"
+              className="animate-crank-hint h-6 w-6 shrink-0 text-sky-300"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M27 18a9 9 0 1 1-3.2-6.9" />
+              <path d="M23 6.5l1.2 4.9-4.9-.8" />
+            </svg>
+            <span>Arrastra en círculo la esfera o la manivela para girar</span>
+          </div>
+        </div>
+      )}
+
+      {/* Subtle status badge */}
+      <div className="pointer-events-none absolute bottom-3 left-3 flex items-center gap-2 rounded-full border border-white/10 bg-slate-950/65 px-3 py-1 text-[11px] font-medium text-slate-300 backdrop-blur-sm">
+        <span
+          className={`h-2 w-2 rounded-full ${
+            status === 'running'
+              ? 'animate-pulse bg-emerald-400'
+              : status === 'completed' || status === 'closed'
+              ? 'bg-sky-400'
+              : status === 'stopped'
+              ? 'bg-amber-400'
+              : 'bg-slate-400'
+          }`}
+        />
+        <span>
+          {status === 'running'
+            ? animationStartMs !== null
+              ? 'Extrayendo bola…'
+              : spinMode === 'manual'
+              ? 'Giro manual en directo'
+              : 'Mezclando en directo'
+            : status === 'completed'
+            ? 'Resultado listo · pendiente de cierre'
+            : status === 'closed'
+            ? 'Sorteo cerrado'
+            : status === 'stopped'
+            ? 'Sorteo detenido'
+            : 'Listo para sortear'}
+        </span>
+      </div>
+
+      <div className="pointer-events-none absolute bottom-3 right-3 rounded-full border border-white/10 bg-slate-950/65 px-3 py-1 text-[11px] font-medium text-sky-200 backdrop-blur-sm">
+        {eligibleNumbers.length} bolas · {minNum}–{maxNum}
+      </div>
+    </div>
+  );
+}
