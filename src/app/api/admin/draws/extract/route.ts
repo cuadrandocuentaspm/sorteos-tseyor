@@ -6,7 +6,7 @@ import { drawIdSchema } from '@/lib/validation';
 
 export const dynamic = 'force-dynamic';
 
-const MANUAL_EXTRACT_DURATION_MS = 5600;
+const MANUAL_EXTRACT_DURATION_MS = 7200;
 
 export async function POST(request: Request) {
   const session = getAdminSessionFromRequest(request);

@@ -86,7 +86,9 @@ const TMP_CRANK_PROJ = new THREE.Vector3();
 const TMP_RAMP_PREV = new THREE.Vector3();
 const TMP_RAMP_POS = new THREE.Vector3();
 const TMP_RAMP_DIR = new THREE.Vector3();
-const WINNER_SCALE_VEC = new THREE.Vector3(1.55, 1.55, 1.55);
+const WINNER_SCALE_VEC = new THREE.Vector3(2.35, 2.35, 2.35);
+const HERO_POS = new THREE.Vector3(0.45, -0.75, 4.35);
+const TMP_LEVITATE_POS = new THREE.Vector3();
 
 // Smooth continuous spline centerline for the realistic twin-tube chrome lottery rail
 const ZIGZAG_WAYPOINTS = [
@@ -99,16 +101,33 @@ const ZIGZAG_WAYPOINTS = [
 
 const RAIL_CURVE = new THREE.CatmullRomCurve3(ZIGZAG_WAYPOINTS, false, 'catmullrom', 0.35);
 
-// Helper: ease arc progress along the smooth spline with gravity acceleration + soft landing in cradle
-function sampleZigzagPath(t: number, out: THREE.Vector3): { segIndex: number } {
-  const clamped = Math.max(0, Math.min(1, t));
-  // Smooth S-like gravity acceleration down the chute, then gentle deceleration settling into cradle
-  const eased =
-    clamped < 0.72
-      ? Math.pow(clamped / 0.72, 1.18) * 0.8
-      : 0.8 + (1 - Math.pow(1 - (clamped - 0.72) / 0.28, 2.25)) * 0.2;
-  RAIL_CURVE.getPointAt(Math.max(0, Math.min(1, eased)), out);
-  return { segIndex: Math.min(3, Math.floor(eased * 4)) };
+// Piecewise physical speed profile along the twin-tube rail:
+// brisk funnel drop -> gravity acceleration down slope 1 -> corner brake left ->
+// gravity acceleration down slope 2 -> corner brake right -> smooth cradle deceleration.
+function mapChuteProgress(rawT: number): number {
+  const t = Math.max(0, Math.min(1, rawT));
+  const segs: Array<[number, number, number, number, number]> = [
+    // [t0, t1, u0, u1, power]  power > 1 accelerates (gravity), power < 1 brakes (turn/stop)
+    [0.0, 0.14, 0.0, 0.14, 1.45],   // funnel drop
+    [0.14, 0.42, 0.14, 0.43, 1.32], // slope 1 gravity acceleration
+    [0.42, 0.50, 0.43, 0.50, 0.68], // left elbow turn braking
+    [0.50, 0.76, 0.50, 0.79, 1.36], // long slope 2 gravity acceleration
+    [0.76, 0.84, 0.79, 0.86, 0.66], // right elbow turn braking
+    [0.84, 1.0, 0.86, 1.0, 0.52],   // smooth deceleration to natural rest in cradle
+  ];
+  for (let i = 0; i < segs.length; i += 1) {
+    const [t0, t1, u0, u1, pow] = segs[i];
+    if (t <= t1 || i === segs.length - 1) {
+      const local = Math.max(0, Math.min(1, (t - t0) / Math.max(0.0001, t1 - t0)));
+      return u0 + Math.pow(local, pow) * (u1 - u0);
+    }
+  }
+  return 1;
+}
+
+function sampleZigzagPath(t: number, out: THREE.Vector3): void {
+  const u = mapChuteProgress(t);
+  RAIL_CURVE.getPointAt(Math.max(0, Math.min(1, u)), out);
 }
 
 function createMarbleTexture(num: number): THREE.CanvasTexture {
@@ -245,10 +264,11 @@ export default function SphereCanvas({
       }
     };
 
-    // Wave 1: abundant main fan burst from the showcase vitrine (150 particles)
+    // Wave 1: abundant main fan burst from the showcase vitrine (140 particles)
     confettiParticlesRef.current = [];
-    spawnBurst(150, width * 0.5, height * 0.72, Math.PI * 1.18, 3.6, 8.2);
+    spawnBurst(140, width * 0.5, height * 0.62, Math.PI * 1.25, 3.8, 8.6);
     let wave2Fired = false;
+    let wave3Fired = false;
 
     cancelAnimationFrame(confettiRafRef.current);
     const ctx = canvas.getContext('2d');
@@ -258,11 +278,18 @@ export default function SphereCanvas({
     const step = (now: number) => {
       const elapsed = now - started;
 
-      // Wave 2: twin side celebratory bursts (~380ms later, 96 extra particles)
-      if (!wave2Fired && elapsed >= 380) {
+      // Wave 2: twin side bursts during levitation (~650ms later)
+      if (!wave2Fired && elapsed >= 650) {
         wave2Fired = true;
-        spawnBurst(48, width * 0.22, height * 0.66, Math.PI * 0.85, 3.2, 7.0);
-        spawnBurst(48, width * 0.78, height * 0.66, Math.PI * 0.85, 3.2, 7.0);
+        spawnBurst(50, width * 0.2, height * 0.58, Math.PI * 0.9, 3.4, 7.2);
+        spawnBurst(50, width * 0.8, height * 0.58, Math.PI * 0.9, 3.4, 7.2);
+      }
+
+      // Wave 3: celebratory finale shower while the ball centers & zooms (~1850ms later)
+      if (!wave3Fired && elapsed >= 1850) {
+        wave3Fired = true;
+        spawnBurst(45, width * 0.35, height * 0.35, Math.PI * 1.05, 2.4, 5.8);
+        spawnBurst(45, width * 0.65, height * 0.35, Math.PI * 1.05, 2.4, 5.8);
       }
 
       ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -270,15 +297,15 @@ export default function SphereCanvas({
       let alive = 0;
       for (let i = 0; i < confettiParticlesRef.current.length; i += 1) {
         const p = confettiParticlesRef.current[i];
-        p.vy += 0.095; // gentler gravity so confetti drifts gracefully for ~6 seconds
+        p.vy += 0.088; // graceful floating descent throughout levitation + reveal
         p.vx *= 0.988;
-        p.x += p.vx + Math.sin(elapsed * 0.004 + p.swayPhase) * 0.45;
+        p.x += p.vx + Math.sin(elapsed * 0.004 + p.swayPhase) * 0.48;
         p.y += p.vy;
         p.rotation += p.vRot;
         p.flip += p.vFlip;
 
-        if (elapsed > 4200) {
-          p.alpha = Math.max(0, 1 - (elapsed - 4200) / 1800);
+        if (elapsed > 4800) {
+          p.alpha = Math.max(0, 1 - (elapsed - 4800) / 1800);
         }
         if (p.alpha > 0.02 && p.y < canvas.height + 28) {
           alive += 1;
@@ -301,7 +328,7 @@ export default function SphereCanvas({
         }
       }
 
-      if (alive > 0 && elapsed < 6200) {
+      if (alive > 0 && elapsed < 6800) {
         confettiRafRef.current = requestAnimationFrame(step);
       } else {
         ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -396,6 +423,7 @@ export default function SphereCanvas({
       renderer = new THREE.WebGLRenderer({
         antialias: true,
         alpha: true,
+        preserveDrawingBuffer: true,
         powerPreference: 'high-performance',
       });
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
@@ -649,16 +677,22 @@ export default function SphereCanvas({
       trimBar.position.set(baseCenterX, -4.87, 1.29);
       scene.add(trimBar);
 
-      // Official Sello de TSEYOR medallion mounted on the front face of the pedestal base
+      // Official Sello de TSEYOR watermark centered gracefully behind the translucent glass drum
       const sealTex = new THREE.TextureLoader().load('/sello-tseyor.png');
       sealTex.colorSpace = THREE.SRGBColorSpace;
-      const sealMat = new THREE.MeshBasicMaterial({ map: sealTex, transparent: true });
-      const sealGeo = new THREE.CircleGeometry(0.28, 32);
+      const sealMat = new THREE.MeshBasicMaterial({
+        map: sealTex,
+        transparent: true,
+        opacity: 0.25,
+        depthWrite: false,
+      });
+      const sealGeo = new THREE.CircleGeometry(1.78, 48);
       geometriesToDispose.push(sealGeo);
       materialsToDispose.push(sealMat);
-      const sealMedallion = new THREE.Mesh(sealGeo, sealMat);
-      sealMedallion.position.set(1.85, -4.98, 1.3);
-      scene.add(sealMedallion);
+      const sealBackdrop = new THREE.Mesh(sealGeo, sealMat);
+      sealBackdrop.position.set(0, 0, -SPHERE_RADIUS - 0.55);
+      sealBackdrop.renderOrder = -1;
+      scene.add(sealBackdrop);
 
       // --- Realistic Curved Twin-Tube Chrome Lottery Chute Anchored to Baseplate ---
       const funnelMat = new THREE.MeshPhysicalMaterial({
@@ -777,8 +811,8 @@ export default function SphereCanvas({
 
         const isInitWinner = initiallyCompleted && num === initProps.winnerNum;
         if (isInitWinner) {
-          // Already completed on mount: place directly resting in showcase vitrine (never re-drops!)
-          mesh.position.copy(ZIGZAG_WAYPOINTS[ZIGZAG_WAYPOINTS.length - 1]);
+          // Already completed on mount: place directly hovering in hero center showcase (never re-drops!)
+          mesh.position.copy(HERO_POS);
           mesh.scale.copy(WINNER_SCALE_VEC);
           mesh.rotation.set(0, 0, 0);
         } else {
@@ -956,7 +990,7 @@ export default function SphereCanvas({
           const syncedNow = Date.now() + props.serverTimeOffsetMs;
           const elapsed = Math.max(0, syncedNow - props.animationStartMs);
           const total = Math.max(4000, props.animationDurationMs);
-          const spinOnlyEnd = props.spinMode === 'auto' ? total * 0.52 : total * 0.08;
+          const spinOnlyEnd = props.spinMode === 'auto' ? total * 0.43 : total * 0.06;
           const rampDuration = total - spinOnlyEnd;
 
           if (elapsed < spinOnlyEnd) {
@@ -1028,17 +1062,18 @@ export default function SphereCanvas({
 
           if (m.isWinner && (extractProgress > 0 || showWinnerInVitrine)) {
             if (showWinnerInVitrine) {
-              TMP_RAMP_POS.copy(ZIGZAG_WAYPOINTS[ZIGZAG_WAYPOINTS.length - 1]);
-              m.pos.copy(TMP_RAMP_POS);
+              // Hero showcase: gracefully hovering centered over the drum with subtle breath
+              const breathY = Math.sin(nowPerf * 0.0022) * 0.045;
+              TMP_LEVITATE_POS.set(HERO_POS.x, HERO_POS.y + breathY, HERO_POS.z);
+              m.pos.lerp(TMP_LEVITATE_POS, Math.min(1, dt * 6));
               m.mesh.position.copy(m.pos);
-              m.mesh.scale.copy(WINNER_SCALE_VEC);
+              m.mesh.scale.lerp(WINNER_SCALE_VEC, Math.min(1, dt * 5));
 
               TMP_LOCAL_Z.set(0, 0, 1).applyQuaternion(m.mesh.quaternion);
               const targetQuat =
                 TMP_LOCAL_Z.dot(TMP_CAM_FORWARD) >= 0 ? TMP_TARGET_QUAT_A : TMP_TARGET_QUAT_B;
               m.mesh.quaternion.slerp(targetQuat, Math.min(1, dt * 6));
 
-              // Fire confetti only if we just finished animating live (not when loading old completed draws!)
               const confettiKey = `${props.animationStartMs ?? props.status}:${props.winnerNum}`;
               if (isExtracting && lastConfettiDrawRef.current !== confettiKey) {
                 lastConfettiDrawRef.current = confettiKey;
@@ -1046,15 +1081,15 @@ export default function SphereCanvas({
               }
             } else {
               // 3-phase organic extraction:
-              //   Phase A (0.00 -> 0.58): True 3D end-over-end tumbling roll down rounded chute, stopping naturally
-              //   Phase B (0.58 -> 0.67): Natural rest pause (~0.45s) in landed random orientation
-              //   Phase C (0.67 -> 1.00): Slow smooth reveal (~1.65s) turning nearer numbered face toward +Z
-              const rollEnd = 0.58;
-              const revealStart = 0.67;
+              //   Phase A (0.00 -> 0.50): Realistic piecewise-gravity roll down twin-tube chrome rail
+              //   Phase B (0.50 -> 0.55): Brief natural rest pause motionless in cradle
+              //   Phase C (0.55 -> 1.00): Dramatic levitation to hero center + zoom (2.35x) +
+              //                           slow number centering + continuous 3-wave confetti!
+              const rollEnd = 0.5;
+              const revealStart = 0.55;
 
               if (!exitTumbleSeeded) {
                 exitTumbleSeeded = true;
-                // Seed a genuinely sideways/tilted starting orientation so ball doesn't show its number on exit
                 m.mesh.quaternion.setFromEuler(
                   new THREE.Euler(0.95, 1.35 + (m.num % 5) * 0.35, 0.72)
                 );
@@ -1062,62 +1097,68 @@ export default function SphereCanvas({
 
               if (extractProgress <= rollEnd) {
                 const rollT = extractProgress / rollEnd;
-                const prevRollT = Math.max(0, (extractProgress - 0.012) / rollEnd);
+                const prevRollT = Math.max(0, (extractProgress - 0.01) / rollEnd);
                 sampleZigzagPath(prevRollT, TMP_RAMP_PREV);
                 sampleZigzagPath(rollT, TMP_RAMP_POS);
                 m.pos.copy(TMP_RAMP_POS);
                 m.mesh.position.copy(m.pos);
-                m.mesh.scale.setScalar(1.0 + rollT * 0.25);
+                m.mesh.scale.setScalar(1.0 + rollT * 0.15);
 
                 TMP_RAMP_DIR.subVectors(TMP_RAMP_POS, TMP_RAMP_PREV);
                 const dist = TMP_RAMP_DIR.length();
                 if (dist > 0.0001) {
                   TMP_RAMP_DIR.divideScalar(dist);
-                  // Floor normal perpendicular to chute direction in X-Y plane, tilted forward slightly
-                  TMP_FLOOR_NORMAL.set(-TMP_RAMP_DIR.y, TMP_RAMP_DIR.x, 0.35).normalize();
+                  TMP_FLOOR_NORMAL.set(-TMP_RAMP_DIR.y, TMP_RAMP_DIR.x, 0.32).normalize();
                   TMP_ROLL_AXIS.crossVectors(TMP_FLOOR_NORMAL, TMP_RAMP_DIR).normalize();
                   if (TMP_ROLL_AXIS.lengthSq() > 0.0001) {
-                    // Realistic rolling spin around chute axis
-                    TMP_QUAT.setFromAxisAngle(TMP_ROLL_AXIS, (dist / m.radius) * 1.15);
+                    // Exact distance-coupled rolling rotation through every slope & turn
+                    TMP_QUAT.setFromAxisAngle(TMP_ROLL_AXIS, (dist / m.radius) * 1.18);
                     m.mesh.quaternion.premultiply(TMP_QUAT);
                   }
-                  // Natural secondary cross-axis tumble so white sides & numbers flash organically
-                  TMP_QUAT.setFromAxisAngle(TMP_RAMP_DIR, (dist / m.radius) * 0.42);
+                  TMP_QUAT.setFromAxisAngle(TMP_RAMP_DIR, (dist / m.radius) * 0.28);
                   m.mesh.quaternion.premultiply(TMP_QUAT);
                 }
               } else if (extractProgress < revealStart) {
-                // Rest completely motionless in whatever random orientation the ball landed in!
+                // Brief natural rest in cradle in landed random orientation
                 TMP_RAMP_POS.copy(ZIGZAG_WAYPOINTS[ZIGZAG_WAYPOINTS.length - 1]);
                 m.pos.copy(TMP_RAMP_POS);
                 m.mesh.position.copy(m.pos);
-                m.mesh.scale.setScalar(1.25);
+                m.mesh.scale.setScalar(1.15);
               } else {
                 if (!restQuatCaptured) {
                   restQuatCaptured = true;
                   TMP_REST_QUAT.copy(m.mesh.quaternion);
                 }
+
                 const revealT = Math.min(1, (extractProgress - revealStart) / (1 - revealStart));
+                // Smooth cubic ease-in-out for majestic levitation, zoom & number centering
                 const smoothReveal =
                   revealT < 0.5
-                    ? 2 * revealT * revealT
-                    : 1 - Math.pow(-2 * revealT + 2, 2) / 2;
+                    ? 4 * revealT * revealT * revealT
+                    : 1 - Math.pow(-2 * revealT + 2, 3) / 2;
 
-                TMP_RAMP_POS.copy(ZIGZAG_WAYPOINTS[ZIGZAG_WAYPOINTS.length - 1]);
-                m.pos.copy(TMP_RAMP_POS);
+                // Fire 3-wave continuous confetti RIGHT AS levitation begins!
+                const confettiKey = `${props.animationStartMs ?? props.status}:${props.winnerNum}`;
+                if (revealT >= 0.01 && lastConfettiDrawRef.current !== confettiKey) {
+                  lastConfettiDrawRef.current = confettiKey;
+                  launchConfetti();
+                }
+
+                // Levitate gracefully from showcase cradle -> hero center in front of camera
+                TMP_LEVITATE_POS.lerpVectors(
+                  ZIGZAG_WAYPOINTS[ZIGZAG_WAYPOINTS.length - 1],
+                  HERO_POS,
+                  smoothReveal
+                );
+                m.pos.copy(TMP_LEVITATE_POS);
                 m.mesh.position.copy(m.pos);
-                m.mesh.scale.setScalar(1.25 + smoothReveal * 0.3);
+                m.mesh.scale.setScalar(1.15 + smoothReveal * 1.2); // 1.15x -> 2.35x
 
-                // Exact slow smooth slerp from resting pose -> nearer numbered face toward +Z
+                // Slowly rotate nearer numbered face squarely toward camera (+Z)
                 TMP_LOCAL_Z.set(0, 0, 1).applyQuaternion(TMP_REST_QUAT);
                 const targetQuat =
                   TMP_LOCAL_Z.dot(TMP_CAM_FORWARD) >= 0 ? TMP_TARGET_QUAT_A : TMP_TARGET_QUAT_B;
                 m.mesh.quaternion.copy(TMP_REST_QUAT).slerp(targetQuat, smoothReveal);
-
-                const confettiKey = `${props.animationStartMs ?? props.status}:${props.winnerNum}`;
-                if (revealT >= 0.92 && lastConfettiDrawRef.current !== confettiKey) {
-                  lastConfettiDrawRef.current = confettiKey;
-                  launchConfetti();
-                }
               }
             }
             continue;
