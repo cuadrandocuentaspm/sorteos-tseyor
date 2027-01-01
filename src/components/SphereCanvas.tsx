@@ -39,17 +39,37 @@ interface MarbleBody {
   isWinner: boolean;
 }
 
-const SPHERE_RADIUS = 2.28;
-const GRAVITY = -13.5;
-const BAFFLE_COUNT = 4;
+interface ConfettiParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  color: string;
+  rotation: number;
+  vRot: number;
+  alpha: number;
+}
 
-// Pre-allocated reusable math buffers (no GC churn & NEVER subScaledVector)
+const SPHERE_RADIUS = 2.25;
+const CRANK_WHEEL_X = SPHERE_RADIUS + 1.18;
+const CRANK_WHEEL_Y = 0;
+const CRANK_WHEEL_Z = 0.22;
+const GRAVITY = -13.2;
+const BAFFLE_COUNT = 4;
+const AUTO_TOTAL_TURNS_RAD = 7.5 * Math.PI * 2; // 7.5 full turns before extracting the ball
+const CONFETTI_COLORS = ['#38bdf8', '#fbbf24', '#ffffff', '#34d399', '#60a5fa', '#fde047'];
+
+// Pre-allocated reusable math buffers (no per-frame GC churn & zero sub-scaled calls)
 const TMP_DIFF = new THREE.Vector3();
 const TMP_NORMAL = new THREE.Vector3();
 const TMP_REL_VEL = new THREE.Vector3();
 const TMP_TANGENT = new THREE.Vector3();
 const TMP_AXIS = new THREE.Vector3();
+const TMP_ROLL_AXIS = new THREE.Vector3();
+const TMP_FLOOR_NORMAL = new THREE.Vector3();
 const TMP_QUAT = new THREE.Quaternion();
+const TMP_REST_QUAT = new THREE.Quaternion();
 const TMP_TARGET_QUAT_A = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, 0));
 const TMP_TARGET_QUAT_B = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI, 0));
 const TMP_CAM_FORWARD = new THREE.Vector3(0, 0, 1);
@@ -64,16 +84,22 @@ const TMP_RAMP_DIR = new THREE.Vector3();
 const UP_VEC = new THREE.Vector3(0, 1, 0);
 const WINNER_SCALE_VEC = new THREE.Vector3(1.55, 1.55, 1.55);
 
-// Prolonged 4-segment zigzag waypoints from sphere bottom outlet to showcase vitrine
+// Clean symmetrical 3-slope zigzag waypoints from sphere bottom outlet to center showcase cradle
 const ZIGZAG_WAYPOINTS = [
-  new THREE.Vector3(0, -SPHERE_RADIUS + 0.08, 0.12),
-  new THREE.Vector3(0, -2.58, 0.25),
-  new THREE.Vector3(-1.38, -2.98, 0.32),
-  new THREE.Vector3(1.28, -3.45, 0.36),
-  new THREE.Vector3(-1.12, -3.92, 0.4),
-  new THREE.Vector3(0.95, -4.34, 0.44),
-  new THREE.Vector3(0, -4.72, 0.56),
+  new THREE.Vector3(0, -SPHERE_RADIUS + 0.04, 0.14),
+  new THREE.Vector3(0, -2.56, 0.24),
+  new THREE.Vector3(-1.42, -3.14, 0.34),
+  new THREE.Vector3(1.36, -3.86, 0.44),
+  new THREE.Vector3(0, -4.64, 0.54),
 ];
+
+const ZIGZAG_SEG_LENGTHS: number[] = [];
+let ZIGZAG_TOTAL_LENGTH = 0;
+for (let i = 0; i < ZIGZAG_WAYPOINTS.length - 1; i += 1) {
+  const len = ZIGZAG_WAYPOINTS[i].distanceTo(ZIGZAG_WAYPOINTS[i + 1]);
+  ZIGZAG_SEG_LENGTHS.push(len);
+  ZIGZAG_TOTAL_LENGTH += len;
+}
 
 function createMarbleTexture(num: number): THREE.CanvasTexture {
   const width = 256;
@@ -84,7 +110,7 @@ function createMarbleTexture(num: number): THREE.CanvasTexture {
   const ctx = canvas.getContext('2d');
 
   if (ctx) {
-    // Clean ceramic white base with subtle warm-cool shading
+    // Clean ceramic white surface with subtle shading
     const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
     bgGrad.addColorStop(0, '#f8fafc');
     bgGrad.addColorStop(0.5, '#ffffff');
@@ -92,31 +118,27 @@ function createMarbleTexture(num: number): THREE.CanvasTexture {
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, width, height);
 
-    // Subtle decorative equatorial sheen band (leaves white smooth zones between faces)
-    ctx.fillStyle = 'rgba(14, 165, 233, 0.07)';
-    ctx.fillRect(0, height * 0.42, width, height * 0.16);
+    // Subtle equatorial sheen band leaving broad white smooth zones between both numbered faces
+    ctx.fillStyle = 'rgba(14, 165, 233, 0.065)';
+    ctx.fillRect(0, height * 0.43, width, height * 0.14);
 
-    // Draw two opposite numbered circular medallions (u = 0.25 and u = 0.75)
-    // With SphereGeometry UV mapping, u=0.25 faces +Z and u=0.75 faces -Z.
+    // Two opposite numbered medallions (u = 0.25 -> +Z, u = 0.75 -> -Z)
     const label = String(num);
     const fontSize = label.length >= 3 ? 28 : label.length === 2 ? 36 : 40;
     const drawFace = (cx: number) => {
       const cy = height / 2;
-      const r = 34;
+      const r = 33;
 
-      // Outer sky-blue ring
       ctx.beginPath();
       ctx.arc(cx, cy, r, 0, Math.PI * 2);
       ctx.fillStyle = '#0284c7';
       ctx.fill();
 
-      // Inner white medallion
       ctx.beginPath();
       ctx.arc(cx, cy, r - 5, 0, Math.PI * 2);
       ctx.fillStyle = '#f8fafc';
       ctx.fill();
 
-      // Bold number
       ctx.fillStyle = '#082f49';
       ctx.font = `800 ${fontSize}px system-ui, -apple-system, sans-serif`;
       ctx.textAlign = 'center';
@@ -135,32 +157,8 @@ function createMarbleTexture(num: number): THREE.CanvasTexture {
   return texture;
 }
 
-interface ConfettiParticle {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  size: number;
-  color: string;
-  rotation: number;
-  vRot: number;
-  alpha: number;
-}
-
-const CONFETTI_COLORS = ['#38bdf8', '#fbbf24', '#ffffff', '#34d399', '#60a5fa', '#fde047'];
-
-// Precompute cumulative arc lengths along zigzag for organic gravity-accelerated rolling
-const ZIGZAG_SEG_LENGTHS: number[] = [];
-let ZIGZAG_TOTAL_LENGTH = 0;
-for (let i = 0; i < ZIGZAG_WAYPOINTS.length - 1; i += 1) {
-  const len = ZIGZAG_WAYPOINTS[i].distanceTo(ZIGZAG_WAYPOINTS[i + 1]);
-  ZIGZAG_SEG_LENGTHS.push(len);
-  ZIGZAG_TOTAL_LENGTH += len;
-}
-
-function sampleZigzagPath(t: number, out: THREE.Vector3): void {
+function sampleZigzagPath(t: number, out: THREE.Vector3): { segIndex: number } {
   const clamped = Math.max(0, Math.min(1, t));
-  // Subtle organic curve: gravity accelerates down the chute then eases to a soft stop in the cradle
   const overallDist = clamped * ZIGZAG_TOTAL_LENGTH;
   let accum = 0;
   let idx = 0;
@@ -171,24 +169,23 @@ function sampleZigzagPath(t: number, out: THREE.Vector3): void {
     }
     accum += ZIGZAG_SEG_LENGTHS[i];
   }
+
   const segLen = Math.max(0.0001, ZIGZAG_SEG_LENGTHS[idx]);
   const rawLocal = Math.max(0, Math.min(1, (overallDist - accum) / segLen));
-
-  // Gravity-style easing per slope with gentle cushioning at corner bumpers
   const isFinal = idx === ZIGZAG_SEG_LENGTHS.length - 1;
+
+  // Natural gravity acceleration along slopes + gentle deceleration settling into cradle
   const easedLocal = isFinal
-    ? 1 - Math.pow(1 - rawLocal, 2.2) // decelerates naturally into cradle
-    : rawLocal < 0.82
-    ? Math.pow(rawLocal / 0.82, 1.35) * 0.86
-    : 0.86 + ((rawLocal - 0.82) / 0.18) * 0.14;
+    ? 1 - Math.pow(1 - rawLocal, 2.35)
+    : Math.pow(rawLocal, 1.25);
 
   out.lerpVectors(ZIGZAG_WAYPOINTS[idx], ZIGZAG_WAYPOINTS[idx + 1], easedLocal);
 
-  // Subtle organic hop right after each corner bumper deflection
+  // Subtle organic bounce just after hitting each rounded corner elbow
   if (idx >= 1 && !isFinal) {
-    const hop = Math.sin(rawLocal * Math.PI) * 0.065;
-    out.y += hop;
+    out.y += Math.sin(rawLocal * Math.PI) * 0.055;
   }
+  return { segIndex: idx };
 }
 
 export default function SphereCanvas({
@@ -200,7 +197,7 @@ export default function SphereCanvas({
   bafflesEnabled = true,
   winnerNum,
   animationStartMs,
-  animationDurationMs = 6000,
+  animationDurationMs = 5600,
   serverTimeOffsetMs = 0,
   interactive = false,
   remoteCrankState = null,
@@ -218,6 +215,19 @@ export default function SphereCanvas({
   const [webglFailed, setWebglFailed] = useState(false);
   const [hasDragged, setHasDragged] = useState(false);
 
+  const poolKey = useMemo(() => {
+    const excludedSet = new Set(excludedNumbers);
+    const list: number[] = [];
+    const safeMin = Math.max(0, Math.floor(minNum));
+    const safeMax = Math.max(safeMin + 1, Math.min(safeMin + 199, Math.floor(maxNum)));
+    for (let n = safeMin; n <= safeMax; n += 1) {
+      if (!excludedSet.has(n)) list.push(n);
+    }
+    return list.join(',');
+  }, [minNum, maxNum, excludedNumbers]);
+
+  const eligibleCount = useMemo(() => (poolKey ? poolKey.split(',').length : 0), [poolKey]);
+
   const launchConfetti = () => {
     const canvas = confettiCanvasRef.current;
     if (!canvas) return;
@@ -229,14 +239,14 @@ export default function SphereCanvas({
     const originX = width * 0.5;
     const originY = height * 0.72;
     const particles: ConfettiParticle[] = [];
-    for (let i = 0; i < 95; i += 1) {
-      const angle = -Math.PI * 0.5 + (Math.random() - 0.5) * Math.PI * 1.1;
-      const speed = 3.2 + Math.random() * 6.8;
+    for (let i = 0; i < 105; i += 1) {
+      const angle = -Math.PI * 0.5 + (Math.random() - 0.5) * Math.PI * 1.15;
+      const speed = 3.4 + Math.random() * 6.8;
       particles.push({
-        x: originX + (Math.random() - 0.5) * 40,
-        y: originY + (Math.random() - 0.5) * 16,
+        x: originX + (Math.random() - 0.5) * 44,
+        y: originY + (Math.random() - 0.5) * 18,
         vx: Math.cos(angle) * speed,
-        vy: Math.sin(angle) * speed - 1.5,
+        vy: Math.sin(angle) * speed - 1.6,
         size: 5 + Math.random() * 6,
         color: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
         rotation: Math.random() * Math.PI * 2,
@@ -263,8 +273,8 @@ export default function SphereCanvas({
         p.x += p.vx;
         p.y += p.vy;
         p.rotation += p.vRot;
-        if (elapsed > 1900) {
-          p.alpha = Math.max(0, 1 - (elapsed - 1900) / 1400);
+        if (elapsed > 2000) {
+          p.alpha = Math.max(0, 1 - (elapsed - 2000) / 1400);
         }
         if (p.alpha > 0.02 && p.y < canvas.height + 24) {
           alive += 1;
@@ -278,7 +288,7 @@ export default function SphereCanvas({
         }
       }
 
-      if (alive > 0 && elapsed < 3400) {
+      if (alive > 0 && elapsed < 3500) {
         confettiRafRef.current = requestAnimationFrame(step);
       } else {
         ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -291,20 +301,6 @@ export default function SphereCanvas({
     return () => cancelAnimationFrame(confettiRafRef.current);
   }, []);
 
-  const eligibleNumbers = useMemo(() => {
-    const excludedSet = new Set(excludedNumbers);
-    const list: number[] = [];
-    const safeMin = Math.max(0, Math.floor(minNum));
-    const safeMax = Math.max(safeMin + 1, Math.min(safeMin + 199, Math.floor(maxNum)));
-    for (let n = safeMin; n <= safeMax; n += 1) {
-      if (!excludedSet.has(n)) list.push(n);
-    }
-    return list;
-  }, [minNum, maxNum, excludedNumbers]);
-
-  const poolKey = useMemo(() => eligibleNumbers.join(','), [eligibleNumbers]);
-
-  // Mutable live props ref so the Three.js RAF loop reads fresh values without rebuilding scene
   const livePropsRef = useRef({
     status,
     spinMode,
@@ -347,17 +343,22 @@ export default function SphereCanvas({
     onAnimationComplete,
   ]);
 
-  const canDrag = interactive && spinMode === 'manual' && (status === 'running' || status === 'idle' || status === 'draft');
-  const shouldShowHint =
-    showTutorialHint &&
-    canDrag &&
-    !hasDragged &&
+  const canDrag =
+    interactive &&
     spinMode === 'manual' &&
-    animationStartMs === null;
+    animationStartMs === null &&
+    (status === 'running' || status === 'idle' || status === 'draft');
 
+  const shouldShowHint = showTutorialHint && canDrag && !hasDragged;
+
+  // CRITICAL: Depend ONLY on [poolKey] (string) so periodic poll refreshes NEVER tear down & rebuild the scene!
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
+
+    const numbers = poolKey
+      ? poolKey.split(',').map((s) => Number.parseInt(s, 10)).filter((n) => Number.isFinite(n))
+      : [];
 
     let disposed = false;
     let rafId = 0;
@@ -374,9 +375,10 @@ export default function SphereCanvas({
     try {
       const scene = new THREE.Scene();
 
+      // Straight-on symmetrical frontal camera (drum + chute upright, crank wheel clearly face-on to the right)
       const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
-      camera.position.set(2.9, 0.25, 10.6);
-      camera.lookAt(0.35, -1.15, 0);
+      camera.position.set(0.45, -0.95, 11.8);
+      camera.lookAt(0.45, -1.15, 0);
 
       renderer = new THREE.WebGLRenderer({
         antialias: true,
@@ -385,7 +387,7 @@ export default function SphereCanvas({
       });
       renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.12;
+      renderer.toneMappingExposure = 1.14;
       renderer.domElement.style.display = 'block';
       renderer.domElement.style.width = '100%';
       renderer.domElement.style.height = '100%';
@@ -395,23 +397,49 @@ export default function SphereCanvas({
       container.innerHTML = '';
       container.appendChild(renderer.domElement);
 
-      // Lighting tailored for translucent blue glass + white ceramic marbles
-      const hemiLight = new THREE.HemisphereLight(0xe0f2fe, 0x0c2d57, 1.4);
-      scene.add(hemiLight);
+      // Studio lighting tailored for translucent blue glass + glossy ceramic marbles
+      scene.add(new THREE.HemisphereLight(0xe0f2fe, 0x0c2d57, 1.45));
 
-      const keyLight = new THREE.DirectionalLight(0xffffff, 2.2);
-      keyLight.position.set(5.5, 7, 8);
+      const keyLight = new THREE.DirectionalLight(0xffffff, 2.25);
+      keyLight.position.set(4.5, 6.5, 9);
       scene.add(keyLight);
 
-      const rimLight = new THREE.DirectionalLight(0x38bdf8, 1.6);
-      rimLight.position.set(-6, 3, -5);
+      const rimLight = new THREE.DirectionalLight(0x38bdf8, 1.55);
+      rimLight.position.set(-6, 3, -4);
       scene.add(rimLight);
 
-      const bottomFill = new THREE.DirectionalLight(0x7dd3fc, 0.9);
-      bottomFill.position.set(0, -6, 5);
+      const bottomFill = new THREE.DirectionalLight(0x7dd3fc, 0.95);
+      bottomFill.position.set(0, -6, 6);
       scene.add(bottomFill);
 
-      // --- Rotating drum group (NO exterior cage!) ---
+      // --- Shared materials ---
+      const metalMat = new THREE.MeshStandardMaterial({
+        color: 0xdbeafe,
+        roughness: 0.24,
+        metalness: 0.86,
+      });
+      const darkMetalMat = new THREE.MeshStandardMaterial({
+        color: 0x1e293b,
+        roughness: 0.42,
+        metalness: 0.72,
+      });
+      const accentRingMat = new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: 0x0284c7,
+        emissiveIntensity: 0.3,
+        roughness: 0.22,
+        metalness: 0.45,
+      });
+      const gripMat = new THREE.MeshStandardMaterial({
+        color: 0x38bdf8,
+        emissive: 0x0284c7,
+        emissiveIntensity: 0.42,
+        roughness: 0.2,
+        metalness: 0.16,
+      });
+      materialsToDispose.push(metalMat, darkMetalMat, accentRingMat, gripMat);
+
+      // --- Rotating drum group around Z axis (NO exterior cage!) ---
       const drumGroup = new THREE.Group();
       scene.add(drumGroup);
 
@@ -434,11 +462,10 @@ export default function SphereCanvas({
       sphereMesh.renderOrder = 3;
       drumGroup.add(sphereMesh);
 
-      // Subtle inner back-face tint for depth
       const innerSphereMat = new THREE.MeshBasicMaterial({
         color: 0x0284c7,
         transparent: true,
-        opacity: 0.09,
+        opacity: 0.08,
         depthWrite: false,
         side: THREE.BackSide,
       });
@@ -447,30 +474,28 @@ export default function SphereCanvas({
       innerSphereMesh.renderOrder = 0;
       drumGroup.add(innerSphereMesh);
 
-      // Subtle specular equatorial halo ring (acrylic seam, NOT a cage)
-      const seamGeo = new THREE.TorusGeometry(SPHERE_RADIUS + 0.015, 0.018, 12, 64);
+      // Subtle inner rim highlight ring facing forward (acrylic seam, NOT a cage)
+      const seamGeo = new THREE.TorusGeometry(SPHERE_RADIUS + 0.015, 0.02, 12, 72);
       geometriesToDispose.push(seamGeo);
       const seamMat = new THREE.MeshBasicMaterial({
         color: 0xbae6fd,
         transparent: true,
-        opacity: 0.28,
+        opacity: 0.3,
         depthWrite: false,
       });
       materialsToDispose.push(seamMat);
-      const seamRing = new THREE.Mesh(seamGeo, seamMat);
-      seamRing.rotation.y = Math.PI / 2;
-      drumGroup.add(seamRing);
+      drumGroup.add(new THREE.Mesh(seamGeo, seamMat));
 
-      // Discrete interior baffles (conmutable via bafflesEnabled)
+      // 4 interior baffles arranged radially in the X-Y plane so frontal Z-rotation visibly sweeps marbles
       const baffleGroup = new THREE.Group();
       drumGroup.add(baffleGroup);
-      const baffleGeo = new THREE.BoxGeometry(SPHERE_RADIUS * 1.15, 0.34, 0.075);
+      const baffleGeo = new THREE.BoxGeometry(0.42, 0.09, SPHERE_RADIUS * 1.12);
       geometriesToDispose.push(baffleGeo);
       const baffleMat = new THREE.MeshStandardMaterial({
         color: 0x7dd3fc,
         transparent: true,
-        opacity: 0.42,
-        roughness: 0.25,
+        opacity: 0.45,
+        roughness: 0.24,
         metalness: 0.15,
       });
       materialsToDispose.push(baffleMat);
@@ -479,114 +504,95 @@ export default function SphereCanvas({
         const theta = (i / BAFFLE_COUNT) * Math.PI * 2;
         baffleAngles.push(theta);
         const baffle = new THREE.Mesh(baffleGeo, baffleMat);
-        const r = SPHERE_RADIUS - 0.22;
-        baffle.position.set(0, Math.sin(theta) * r, Math.cos(theta) * r);
-        baffle.rotation.x = -theta;
+        const r = SPHERE_RADIUS - 0.26;
+        baffle.position.set(Math.cos(theta) * r, Math.sin(theta) * r, 0);
+        baffle.rotation.z = theta;
         baffleGroup.add(baffle);
       }
 
-      // Metallic axle hubs (strictly on left/right sides)
-      const metalMat = new THREE.MeshStandardMaterial({
-        color: 0xcbd5e1,
-        roughness: 0.26,
-        metalness: 0.85,
-      });
-      const darkMetalMat = new THREE.MeshStandardMaterial({
-        color: 0x1e293b,
-        roughness: 0.42,
-        metalness: 0.72,
-      });
-      const gripMat = new THREE.MeshStandardMaterial({
-        color: 0x38bdf8,
-        emissive: 0x0284c7,
-        emissiveIntensity: canDrag ? 0.45 : 0.1,
-        roughness: 0.22,
-        metalness: 0.18,
-      });
-      materialsToDispose.push(metalMat, darkMetalMat, gripMat);
+      // --- Right-side drive shaft connecting drum cleanly to the front-facing crank wheel ---
+      const driveShaftGeo = new THREE.CylinderGeometry(0.085, 0.085, 1.24, 18);
+      geometriesToDispose.push(driveShaftGeo);
+      const driveShaft = new THREE.Mesh(driveShaftGeo, metalMat);
+      driveShaft.rotation.z = Math.PI / 2;
+      driveShaft.position.set(SPHERE_RADIUS + 0.56, 0, 0.08);
+      scene.add(driveShaft);
 
-      const hubGeo = new THREE.CylinderGeometry(0.18, 0.22, 0.24, 24);
-      geometriesToDispose.push(hubGeo);
-      const leftHub = new THREE.Mesh(hubGeo, metalMat);
-      leftHub.rotation.z = Math.PI / 2;
-      leftHub.position.set(-SPHERE_RADIUS - 0.08, 0, 0);
-      drumGroup.add(leftHub);
+      const gearBoxGeo = new THREE.CylinderGeometry(0.24, 0.24, 0.28, 24);
+      geometriesToDispose.push(gearBoxGeo);
+      const gearBox = new THREE.Mesh(gearBoxGeo, darkMetalMat);
+      gearBox.rotation.x = Math.PI / 2;
+      gearBox.position.set(CRANK_WHEEL_X, CRANK_WHEEL_Y, 0.08);
+      scene.add(gearBox);
 
-      const rightHub = new THREE.Mesh(hubGeo, metalMat);
-      rightHub.rotation.z = Math.PI / 2;
-      rightHub.position.set(SPHERE_RADIUS + 0.08, 0, 0);
-      drumGroup.add(rightHub);
+      // --- FRONT-FACING Right-Hand Crank Wheel (rotates 360° in the X-Y screen plane, 1:1 with drum!) ---
+      const crankWheelGroup = new THREE.Group();
+      crankWheelGroup.position.set(CRANK_WHEEL_X, CRANK_WHEEL_Y, CRANK_WHEEL_Z);
+      scene.add(crankWheelGroup);
 
-      // --- Right-hand Crank coupled 1:1 to drumGroup.rotation.x ---
-      const crankGroup = new THREE.Group();
-      crankGroup.position.set(SPHERE_RADIUS + 0.16, 0, 0);
-      drumGroup.add(crankGroup);
+      // Outer brushed ring + subtle sky accent ring
+      const wheelRingGeo = new THREE.TorusGeometry(0.95, 0.075, 16, 48);
+      const wheelRimGeo = new THREE.TorusGeometry(0.95, 0.025, 12, 48);
+      geometriesToDispose.push(wheelRingGeo, wheelRimGeo);
+      crankWheelGroup.add(new THREE.Mesh(wheelRingGeo, metalMat));
+      const wheelRim = new THREE.Mesh(wheelRimGeo, accentRingMat);
+      wheelRim.position.z = 0.075;
+      crankWheelGroup.add(wheelRim);
 
-      const axleGeo = new THREE.CylinderGeometry(0.085, 0.085, 0.92, 18);
-      geometriesToDispose.push(axleGeo);
-      const axleMesh = new THREE.Mesh(axleGeo, metalMat);
-      axleMesh.rotation.z = Math.PI / 2;
-      axleMesh.position.set(0.42, 0, 0);
-      crankGroup.add(axleMesh);
+      // Center hub cap
+      const wheelHubGeo = new THREE.CylinderGeometry(0.18, 0.2, 0.16, 24);
+      geometriesToDispose.push(wheelHubGeo);
+      const wheelHub = new THREE.Mesh(wheelHubGeo, metalMat);
+      wheelHub.rotation.x = Math.PI / 2;
+      crankWheelGroup.add(wheelHub);
 
-      const armGeo = new THREE.BoxGeometry(0.11, 1.32, 0.14);
-      geometriesToDispose.push(armGeo);
-      const armMesh = new THREE.Mesh(armGeo, metalMat);
-      armMesh.position.set(0.9, 0.58, 0);
-      crankGroup.add(armMesh);
+      // Radial crank spoke + protruding sky-blue handle grip toward viewer (+Z)
+      const spokeGeo = new THREE.BoxGeometry(0.14, 0.96, 0.1);
+      geometriesToDispose.push(spokeGeo);
+      const spoke = new THREE.Mesh(spokeGeo, metalMat);
+      spoke.position.set(0, 0.48, 0.02);
+      crankWheelGroup.add(spoke);
 
-      const armCapGeo = new THREE.CylinderGeometry(0.1, 0.1, 0.15, 16);
-      geometriesToDispose.push(armCapGeo);
-      const armTopCap = new THREE.Mesh(armCapGeo, metalMat);
-      armTopCap.rotation.z = Math.PI / 2;
-      armTopCap.position.set(0.9, 1.24, 0);
-      crankGroup.add(armTopCap);
-
-      const gripGeo = new THREE.CylinderGeometry(0.185, 0.16, 0.82, 24);
+      const gripGeo = new THREE.CylinderGeometry(0.145, 0.125, 0.56, 24);
       geometriesToDispose.push(gripGeo);
-      const gripMesh = new THREE.Mesh(gripGeo, gripMat);
-      gripMesh.rotation.z = Math.PI / 2;
-      gripMesh.position.set(1.34, 1.24, 0);
-      crankGroup.add(gripMesh);
+      const grip = new THREE.Mesh(gripGeo, gripMat);
+      grip.rotation.x = Math.PI / 2;
+      grip.position.set(0, 0.95, 0.34);
+      crankWheelGroup.add(grip);
 
-      // --- Minimalist support frame (strictly outside sphere sides) ---
-      const standPostGeo = new THREE.CylinderGeometry(0.09, 0.13, 4.9, 16);
+      // Small counterweight spoke opposite the handle for balanced silhouette
+      const oppSpokeGeo = new THREE.BoxGeometry(0.1, 0.92, 0.06);
+      geometriesToDispose.push(oppSpokeGeo);
+      const oppSpoke = new THREE.Mesh(oppSpokeGeo, darkMetalMat);
+      oppSpoke.position.set(0, -0.46, 0);
+      crankWheelGroup.add(oppSpoke);
+
+      // --- Minimalist symmetrical stand frame ---
+      const standPostGeo = new THREE.CylinderGeometry(0.085, 0.12, 4.92, 16);
       geometriesToDispose.push(standPostGeo);
 
       const leftPost = new THREE.Mesh(standPostGeo, darkMetalMat);
-      leftPost.position.set(-SPHERE_RADIUS - 0.42, -2.4, 0);
+      leftPost.position.set(-SPHERE_RADIUS - 0.38, -2.42, -0.05);
       scene.add(leftPost);
 
       const rightPost = new THREE.Mesh(standPostGeo, darkMetalMat);
-      rightPost.position.set(SPHERE_RADIUS + 0.42, -2.4, 0);
+      rightPost.position.set(CRANK_WHEEL_X, -2.42, -0.05);
       scene.add(rightPost);
 
-      const bearingGeo = new THREE.TorusGeometry(0.18, 0.055, 12, 24);
-      geometriesToDispose.push(bearingGeo);
-      const leftBearing = new THREE.Mesh(bearingGeo, metalMat);
-      leftBearing.rotation.y = Math.PI / 2;
-      leftBearing.position.set(-SPHERE_RADIUS - 0.42, 0, 0);
-      scene.add(leftBearing);
-
-      const rightBearing = new THREE.Mesh(bearingGeo, metalMat);
-      rightBearing.rotation.y = Math.PI / 2;
-      rightBearing.position.set(SPHERE_RADIUS + 0.42, 0, 0);
-      scene.add(rightBearing);
-
-      const baseGeo = new THREE.BoxGeometry((SPHERE_RADIUS + 0.72) * 2, 0.18, 1.85);
+      const baseGeo = new THREE.BoxGeometry(CRANK_WHEEL_X + SPHERE_RADIUS + 1.05, 0.2, 1.85);
       geometriesToDispose.push(baseGeo);
       const baseMesh = new THREE.Mesh(baseGeo, darkMetalMat);
-      baseMesh.position.set(0, -4.98, 0.25);
+      baseMesh.position.set((CRANK_WHEEL_X - SPHERE_RADIUS - 0.38) * 0.5, -4.96, 0.24);
       scene.add(baseMesh);
 
-      // --- Outlet funnel + upgraded U-channel acrylic Zigzag chute ---
+      // --- Upgraded Symmetrical Outlet Funnel + Rounded U-Channel Acrylic Chute ---
       const rampFloorMat = new THREE.MeshPhysicalMaterial({
         color: 0x0ea5e9,
         transparent: true,
-        opacity: 0.34,
+        opacity: 0.36,
         roughness: 0.16,
         metalness: 0.12,
-        clearcoat: 0.8,
+        clearcoat: 0.85,
         depthWrite: false,
       });
       const rampWallMat = new THREE.MeshPhysicalMaterial({
@@ -602,16 +608,23 @@ export default function SphereCanvas({
         emissive: 0x0284c7,
         emissiveIntensity: 0.35,
         transparent: true,
-        opacity: 0.72,
+        opacity: 0.78,
         roughness: 0.18,
         metalness: 0.5,
       });
       materialsToDispose.push(rampFloorMat, rampWallMat, railMat);
 
+      // Tapered outlet funnel under sphere bottom
+      const funnelGeo = new THREE.CylinderGeometry(0.46, 0.34, 0.38, 28, 1, true);
+      geometriesToDispose.push(funnelGeo);
+      const funnelMesh = new THREE.Mesh(funnelGeo, rampFloorMat);
+      funnelMesh.position.set(0, -SPHERE_RADIUS - 0.12, 0.18);
+      scene.add(funnelMesh);
+
       const segOrientQuat = new THREE.Quaternion();
       const segDirNorm = new THREE.Vector3();
-      const bumperGeo = new THREE.CylinderGeometry(0.11, 0.11, 0.42, 16);
-      geometriesToDispose.push(bumperGeo);
+      const elbowGeo = new THREE.SphereGeometry(0.3, 22, 18);
+      geometriesToDispose.push(elbowGeo);
 
       for (let i = 0; i < ZIGZAG_WAYPOINTS.length - 1; i += 1) {
         const a = ZIGZAG_WAYPOINTS[i];
@@ -622,86 +635,91 @@ export default function SphereCanvas({
         segDirNorm.copy(segVec).divideScalar(len);
         segOrientQuat.setFromUnitVectors(UP_VEC, segDirNorm);
 
-        // Chute bottom bed
-        const bedGeo = new THREE.BoxGeometry(0.54, len + 0.14, 0.08);
+        // Chute bed
+        const bedGeo = new THREE.BoxGeometry(0.56, len + 0.12, 0.08);
         geometriesToDispose.push(bedGeo);
         const bedMesh = new THREE.Mesh(bedGeo, rampFloorMat);
         bedMesh.position.copy(mid);
-        bedMesh.position.y -= 0.2;
+        bedMesh.position.y -= 0.18;
         bedMesh.quaternion.copy(segOrientQuat);
         scene.add(bedMesh);
 
-        // Left & right translucent U-channel retaining walls
-        const sideWallGeo = new THREE.BoxGeometry(0.05, len + 0.14, 0.28);
+        // Translucent left/right side walls
+        const sideWallGeo = new THREE.BoxGeometry(0.05, len + 0.12, 0.28);
         geometriesToDispose.push(sideWallGeo);
         const leftWall = new THREE.Mesh(sideWallGeo, rampWallMat);
         leftWall.position.copy(mid);
-        leftWall.position.y -= 0.14;
+        leftWall.position.y -= 0.12;
         leftWall.position.z += 0.11;
         leftWall.quaternion.copy(segOrientQuat);
-        leftWall.translateX(-0.26);
+        leftWall.translateX(-0.27);
         scene.add(leftWall);
 
         const rightWall = new THREE.Mesh(sideWallGeo, rampWallMat);
         rightWall.position.copy(mid);
-        rightWall.position.y -= 0.14;
+        rightWall.position.y -= 0.12;
         rightWall.position.z += 0.11;
         rightWall.quaternion.copy(segOrientQuat);
-        rightWall.translateX(0.26);
+        rightWall.translateX(0.27);
         scene.add(rightWall);
 
-        // Subtle glowing front lip rail
-        const railGeo = new THREE.CylinderGeometry(0.022, 0.022, len + 0.08, 10);
+        // Glowing front lip rail
+        const railGeo = new THREE.CylinderGeometry(0.024, 0.024, len + 0.08, 12);
         geometriesToDispose.push(railGeo);
         const rail = new THREE.Mesh(railGeo, railMat);
         rail.position.copy(mid);
-        rail.position.y -= 0.12;
+        rail.position.y -= 0.1;
         rail.position.z += 0.25;
         rail.quaternion.copy(segOrientQuat);
         scene.add(rail);
 
-        // Corner bumper cylinder deflecting the ball smoothly at turns
+        // Smooth rounded corner elbow housing connecting consecutive slopes cleanly
         if (i >= 1 && i < ZIGZAG_WAYPOINTS.length - 1) {
-          const bumper = new THREE.Mesh(bumperGeo, railMat);
-          bumper.rotation.x = Math.PI / 2;
-          bumper.position.copy(b);
-          bumper.position.y -= 0.18;
-          bumper.position.z += 0.04;
-          scene.add(bumper);
+          const elbow = new THREE.Mesh(elbowGeo, rampWallMat);
+          elbow.scale.set(1.15, 0.9, 0.95);
+          elbow.position.copy(b);
+          elbow.position.y -= 0.14;
+          elbow.position.z += 0.06;
+          scene.add(elbow);
         }
       }
 
-      // Showcase vitrine cradle at the bottom center
-      const cradleGeo = new THREE.CylinderGeometry(0.56, 0.64, 0.14, 32);
+      // Showcase vitrine pedestal at bottom center
+      const cradleGeo = new THREE.CylinderGeometry(0.58, 0.68, 0.16, 36);
       geometriesToDispose.push(cradleGeo);
       const cradleMat = new THREE.MeshStandardMaterial({
         color: 0x0ea5e9,
         emissive: 0x0369a1,
-        emissiveIntensity: 0.45,
+        emissiveIntensity: 0.48,
         roughness: 0.2,
         metalness: 0.55,
       });
       materialsToDispose.push(cradleMat);
       const cradleMesh = new THREE.Mesh(cradleGeo, cradleMat);
-      cradleMesh.position.set(0, -5.06, 0.56);
+      cradleMesh.position.set(0, -4.96, 0.54);
       scene.add(cradleMesh);
 
-      const glassRimGeo = new THREE.TorusGeometry(0.58, 0.028, 12, 36);
+      const glassRimGeo = new THREE.TorusGeometry(0.6, 0.03, 12, 40);
       geometriesToDispose.push(glassRimGeo);
       const glassRimMesh = new THREE.Mesh(glassRimGeo, railMat);
       glassRimMesh.rotation.x = Math.PI / 2;
-      glassRimMesh.position.set(0, -4.96, 0.56);
+      glassRimMesh.position.set(0, -4.86, 0.54);
       scene.add(glassRimMesh);
 
-      // --- Double-sided marbles ---
-      const count = eligibleNumbers.length;
+      // --- Double-sided ceramic marbles ---
+      const count = numbers.length;
       const marbleRadius = Math.max(0.165, Math.min(0.32, 1.02 / Math.cbrt(Math.max(count, 8))));
-      const marbleGeo = new THREE.SphereGeometry(marbleRadius, 22, 18);
+      const marbleGeo = new THREE.SphereGeometry(marbleRadius, 24, 18);
       geometriesToDispose.push(marbleGeo);
+
+      const initProps = livePropsRef.current;
+      const initiallyCompleted =
+        (initProps.status === 'completed' || initProps.status === 'closed') &&
+        initProps.winnerNum !== null;
 
       const marbles: MarbleBody[] = [];
       for (let i = 0; i < count; i += 1) {
-        const num = eligibleNumbers[i];
+        const num = numbers[i];
         const texture = createMarbleTexture(num);
         textureCache.set(num, texture);
 
@@ -715,16 +733,26 @@ export default function SphereCanvas({
         const mesh = new THREE.Mesh(marbleGeo, mat);
         mesh.renderOrder = 2;
 
-        // Seed marbles neatly in the lower hemisphere without overlap
-        const layerAngle = i * 2.39996;
-        const dist = 0.25 + Math.sqrt((i + 0.5) / Math.max(count, 1)) * (SPHERE_RADIUS - marbleRadius - 0.35);
-        const px = Math.cos(layerAngle) * dist * 0.85;
-        const pz = Math.sin(layerAngle) * dist * 0.85;
-        const py = -Math.sqrt(Math.max(0, (SPHERE_RADIUS - marbleRadius - 0.2) ** 2 - px * px - pz * pz)) * 0.72 + (i % 3) * 0.14;
-
-        mesh.position.set(px, Math.min(py, -0.15), pz);
-        // Align marble face casually forward at rest
-        mesh.rotation.set(0, (i % 2 === 0 ? 0 : Math.PI) + (i % 5) * 0.12, 0);
+        const isInitWinner = initiallyCompleted && num === initProps.winnerNum;
+        if (isInitWinner) {
+          // Already completed on mount: place directly resting in showcase vitrine (never re-drops!)
+          mesh.position.copy(ZIGZAG_WAYPOINTS[ZIGZAG_WAYPOINTS.length - 1]);
+          mesh.scale.copy(WINNER_SCALE_VEC);
+          mesh.rotation.set(0, 0, 0);
+        } else {
+          const layerAngle = i * 2.39996;
+          const dist =
+            0.25 + Math.sqrt((i + 0.5) / Math.max(count, 1)) * (SPHERE_RADIUS - marbleRadius - 0.38);
+          const px = Math.cos(layerAngle) * dist * 0.85;
+          const pz = Math.sin(layerAngle) * dist * 0.68;
+          const py =
+            -Math.sqrt(Math.max(0, (SPHERE_RADIUS - marbleRadius - 0.2) ** 2 - px * px - pz * pz)) *
+              0.72 +
+            (i % 3) * 0.14;
+          mesh.position.set(px, Math.min(py, -0.15), pz);
+          // Seed with varied natural 3D orientations
+          mesh.rotation.set((i * 1.1) % Math.PI, (i * 1.7) % (Math.PI * 2), (i * 0.6) % Math.PI);
+        }
         scene.add(mesh);
 
         marbles.push({
@@ -734,23 +762,25 @@ export default function SphereCanvas({
           vel: new THREE.Vector3(0, 0, 0),
           angVel: new THREE.Vector3(0, 0, 0),
           radius: marbleRadius,
-          isWinner: false,
+          isWinner: isInitWinner,
         });
       }
 
-      // --- State variables for drum spin, pointer drag, and extraction ---
+      // --- Drum spin, circular drag & extraction phase state ---
       let drumAngle = 0;
       let drumVel = 0;
       let lastRemoteTs = 0;
       let isDragging = false;
-      let dragAnchor: 'crank' | 'sphere' = 'sphere';
+      let dragAnchor: 'crank' | 'sphere' = 'crank';
       let lastDragAngle = 0;
-      let lastPointerY = 0;
       let pendingDragDelta = 0;
       let lastBroadcastMs = 0;
       let lastSentVel = 0;
       let animationCompletedFired = false;
       let lastAnimStartSeen: number | null = null;
+      let prevAutoAngle = 0;
+      let exitTumbleSeeded = false;
+      let restQuatCaptured = false;
 
       const projectWorldPoint = (wx: number, wy: number, wz: number, buf: THREE.Vector3) => {
         const rect = renderer!.domElement.getBoundingClientRect();
@@ -764,21 +794,23 @@ export default function SphereCanvas({
       const onPointerDown = (e: PointerEvent) => {
         const p = livePropsRef.current;
         const allow =
-          p.interactive && p.spinMode === 'manual' && p.animationStartMs === null;
+          p.interactive &&
+          p.spinMode === 'manual' &&
+          p.animationStartMs === null &&
+          (p.status === 'running' || p.status === 'idle' || p.status === 'draft');
         if (!allow) return;
 
         const drumPt = projectWorldPoint(0, 0, 0, TMP_PROJ_CENTER);
-        const crankPt = projectWorldPoint(SPHERE_RADIUS + 0.9, 0, 0, TMP_CRANK_PROJ);
+        const crankPt = projectWorldPoint(CRANK_WHEEL_X, CRANK_WHEEL_Y, CRANK_WHEEL_Z, TMP_CRANK_PROJ);
         const dDrum = Math.hypot(e.clientX - drumPt.x, e.clientY - drumPt.y);
         const dCrank = Math.hypot(e.clientX - crankPt.x, e.clientY - crankPt.y);
 
-        dragAnchor = dCrank < dDrum ? 'crank' : 'sphere';
+        dragAnchor = dCrank < dDrum * 0.85 ? 'crank' : 'sphere';
         const pivot = dragAnchor === 'crank' ? crankPt : drumPt;
 
         isDragging = true;
         setHasDragged(true);
         lastDragAngle = Math.atan2(e.clientY - pivot.y, e.clientX - pivot.x);
-        lastPointerY = e.clientY;
         pendingDragDelta = 0;
         renderer!.domElement.setPointerCapture(e.pointerId);
       };
@@ -787,28 +819,23 @@ export default function SphereCanvas({
         if (!isDragging) return;
         const pivot =
           dragAnchor === 'crank'
-            ? projectWorldPoint(SPHERE_RADIUS + 0.9, 0, 0, TMP_CRANK_PROJ)
+            ? projectWorldPoint(CRANK_WHEEL_X, CRANK_WHEEL_Y, CRANK_WHEEL_Z, TMP_CRANK_PROJ)
             : projectWorldPoint(0, 0, 0, TMP_PROJ_CENTER);
 
         const dx = e.clientX - pivot.x;
-        const dyPivot = e.clientY - pivot.y;
-        const distFromPivot = Math.hypot(dx, dyPivot);
-        const angle = Math.atan2(dyPivot, dx);
+        const dy = e.clientY - pivot.y;
+        const distFromPivot = Math.hypot(dx, dy);
+        const angle = Math.atan2(dy, dx);
 
         let dTheta = angle - lastDragAngle;
         if (dTheta > Math.PI) dTheta -= Math.PI * 2;
         if (dTheta < -Math.PI) dTheta += Math.PI * 2;
         lastDragAngle = angle;
 
-        const dy = e.clientY - lastPointerY;
-        lastPointerY = e.clientY;
-
-        // Smooth blend: circular drag around pivot + vertical drag near center / on crank handle
-        const radiusFactor = Math.min(1, distFromPivot / 48);
-        const vertWeight = dragAnchor === 'crank' ? Math.max(0.45, 1 - radiusFactor * 0.45) : 1 - radiusFactor * 0.55;
-        const blended = dTheta * radiusFactor + dy * 0.014 * vertWeight;
-        const clamped = THREE.MathUtils.clamp(blended, -0.45, 0.45);
-        pendingDragDelta = THREE.MathUtils.clamp(pendingDragDelta + clamped, -0.9, 0.9);
+        // Smooth attenuation only very close to the exact center pixel so no sudden PI jump occurs
+        const radiusWeight = Math.min(1, distFromPivot / 26);
+        const clamped = THREE.MathUtils.clamp(dTheta * radiusWeight, -0.45, 0.45);
+        pendingDragDelta = THREE.MathUtils.clamp(pendingDragDelta + clamped, -1.0, 1.0);
       };
 
       const onPointerUp = (e: PointerEvent) => {
@@ -817,7 +844,7 @@ export default function SphereCanvas({
         try {
           renderer!.domElement.releasePointerCapture(e.pointerId);
         } catch {
-          // ignore if capture already released
+          // ignore
         }
         if (livePropsRef.current.onCrankChange) {
           livePropsRef.current.onCrankChange(drumAngle, drumVel);
@@ -829,15 +856,13 @@ export default function SphereCanvas({
       renderer.domElement.addEventListener('pointerup', onPointerUp);
       renderer.domElement.addEventListener('pointercancel', onPointerUp);
 
-      // ResizeObserver guard (handles 0-size containers safely)
       const updateSize = () => {
         if (!container || !renderer) return;
         const w = container.clientWidth;
         const h = container.clientHeight;
         if (w <= 0 || h <= 0) return;
         camera.aspect = w / h;
-        // Pull camera slightly back on narrow mobile portrait screens so crank stays visible
-        camera.position.z = w < 460 ? 13.0 : w < 640 ? 11.8 : 10.6;
+        camera.position.z = w < 460 ? 14.4 : w < 640 ? 12.9 : 11.8;
         camera.updateProjectionMatrix();
         renderer.setSize(w, h, false);
       };
@@ -846,7 +871,6 @@ export default function SphereCanvas({
       const resizeObserver = new ResizeObserver(() => updateSize());
       resizeObserver.observe(container);
 
-      // --- Main animation & physics loop ---
       let lastFrameTime = performance.now();
 
       const tick = (nowPerf: number) => {
@@ -862,9 +886,12 @@ export default function SphereCanvas({
         if (props.animationStartMs !== lastAnimStartSeen) {
           lastAnimStartSeen = props.animationStartMs;
           animationCompletedFired = false;
+          exitTumbleSeeded = false;
+          restQuatCaptured = false;
+          prevAutoAngle = drumAngle;
         }
 
-        // Apply remote crank sync for non-dragging spectators/moderators
+        // Apply remote crank sync for spectators/other moderators
         if (!isDragging && props.remoteCrankState && props.remoteCrankState.updatedAt > lastRemoteTs) {
           lastRemoteTs = props.remoteCrankState.updatedAt;
           drumAngle = THREE.MathUtils.lerp(drumAngle, props.remoteCrankState.angle, 0.55);
@@ -881,16 +908,29 @@ export default function SphereCanvas({
 
         let extractProgress = 0;
         let showWinnerInVitrine = isCompleted;
+        let inAutoSpinPhase = false;
 
         if (isExtracting && props.animationStartMs !== null) {
           const syncedNow = Date.now() + props.serverTimeOffsetMs;
           const elapsed = Math.max(0, syncedNow - props.animationStartMs);
-          const total = Math.max(2500, props.animationDurationMs);
-          const spinOnlyEnd = props.spinMode === 'auto' ? total * 0.34 : total * 0.08;
+          const total = Math.max(4000, props.animationDurationMs);
+          const spinOnlyEnd = props.spinMode === 'auto' ? total * 0.52 : total * 0.08;
           const rampDuration = total - spinOnlyEnd;
 
-          if (elapsed >= spinOnlyEnd) {
-            extractProgress = Math.min(1, (elapsed - spinOnlyEnd) / Math.max(1000, rampDuration));
+          if (elapsed < spinOnlyEnd) {
+            if (isAutoRunning) {
+              inAutoSpinPhase = true;
+              // Exact smooth integral totaling 7.5 full turns (47.12 rad) before dropping the ball!
+              const u = Math.max(0, Math.min(1, elapsed / Math.max(1000, spinOnlyEnd)));
+              const easedU = u * u * (3 - 2 * u);
+              const targetAngle = AUTO_TOTAL_TURNS_RAD * easedU;
+              const delta = targetAngle - prevAutoAngle;
+              prevAutoAngle = targetAngle;
+              drumAngle = targetAngle;
+              drumVel = THREE.MathUtils.clamp(delta / dt, -18, 18);
+            }
+          } else {
+            extractProgress = Math.min(1, (elapsed - spinOnlyEnd) / Math.max(1500, rampDuration));
             if (extractProgress >= 1) {
               showWinnerInVitrine = true;
               if (!animationCompletedFired && props.onAnimationComplete) {
@@ -901,28 +941,20 @@ export default function SphereCanvas({
           }
         }
 
-        // Drive drum angular velocity
-        if (isAutoRunning && extractProgress < 0.7) {
-          // Smooth accelerated spin during auto mode, easing down once ball drops
-          const targetVel = extractProgress < 0.05 ? 6.8 : 2.1;
-          drumVel = THREE.MathUtils.lerp(drumVel, targetVel, dt * 3.5);
-          drumAngle += drumVel * dt;
-        } else if (isDragging) {
-          // Apply accumulated drag delta smoothly; holding mouse still naturally decays velocity to 0
-          const appliedDelta = pendingDragDelta;
-          pendingDragDelta = 0;
-          drumAngle += appliedDelta;
-          const instantVel = THREE.MathUtils.clamp(appliedDelta / dt, -14, 14);
-          drumVel = THREE.MathUtils.lerp(drumVel, instantVel, 0.45);
-          if (Math.abs(drumVel) < 0.02) drumVel = 0;
-        } else {
-          // Strong damping + zero cut so drum never drifts on its own
-          const damping = isRunning ? 0.94 : 0.85;
-          drumVel *= Math.pow(damping, dt * 60);
-          if (Math.abs(drumVel) < 0.015) {
-            drumVel = 0;
+        if (!inAutoSpinPhase) {
+          if (isDragging) {
+            const appliedDelta = pendingDragDelta;
+            pendingDragDelta = 0;
+            drumAngle += appliedDelta;
+            const instantVel = THREE.MathUtils.clamp(appliedDelta / dt, -15, 15);
+            drumVel = THREE.MathUtils.lerp(drumVel, instantVel, 0.48);
+            if (Math.abs(drumVel) < 0.02) drumVel = 0;
+          } else {
+            const damping = isRunning ? 0.945 : 0.85;
+            drumVel *= Math.pow(damping, dt * 60);
+            if (Math.abs(drumVel) < 0.015) drumVel = 0;
+            drumAngle += drumVel * dt;
           }
-          drumAngle += drumVel * dt;
         }
 
         // Throttled broadcast while dragging or coasting
@@ -936,54 +968,59 @@ export default function SphereCanvas({
           props.onCrankChange(drumAngle, drumVel);
         }
 
-        drumGroup.rotation.x = drumAngle;
+        // Both drum AND front-facing crank wheel rotate clockwise 1:1 with positive drumAngle!
+        drumGroup.rotation.z = -drumAngle;
+        crankWheelGroup.rotation.z = -drumAngle;
 
         const winnerBody =
           props.winnerNum !== null
             ? marbles.find((m) => m.num === props.winnerNum) ?? null
             : null;
 
-        // Only treat physics as actively tumbling when the drum is actually turning!
         const isSpinning = Math.abs(drumVel) > 0.08;
 
-        // --- Step 1: Integrate winner animation + non-winning gravity & baffles ---
+        // --- Step 1: Winner extraction animation + non-winning gravity & interior baffles ---
         for (let i = 0; i < marbles.length; i += 1) {
           const m = marbles[i];
           m.isWinner = Boolean(winnerBody && m === winnerBody);
 
           if (m.isWinner && (extractProgress > 0 || showWinnerInVitrine)) {
             if (showWinnerInVitrine) {
-              // Seated smoothly in showcase cradle + slow reveal orienting nearer numbered face toward camera (+Z)
               TMP_RAMP_POS.copy(ZIGZAG_WAYPOINTS[ZIGZAG_WAYPOINTS.length - 1]);
-              m.pos.lerp(TMP_RAMP_POS, Math.min(1, dt * 6));
+              m.pos.copy(TMP_RAMP_POS);
               m.mesh.position.copy(m.pos);
-              m.mesh.scale.lerp(WINNER_SCALE_VEC, Math.min(1, dt * 4.2));
+              m.mesh.scale.copy(WINNER_SCALE_VEC);
 
               TMP_LOCAL_Z.set(0, 0, 1).applyQuaternion(m.mesh.quaternion);
-              const dotFront = TMP_LOCAL_Z.dot(TMP_CAM_FORWARD);
-              const targetQuat = dotFront >= 0 ? TMP_TARGET_QUAT_A : TMP_TARGET_QUAT_B;
-              m.mesh.quaternion.slerp(targetQuat, Math.min(1, dt * 3.4));
+              const targetQuat =
+                TMP_LOCAL_Z.dot(TMP_CAM_FORWARD) >= 0 ? TMP_TARGET_QUAT_A : TMP_TARGET_QUAT_B;
+              m.mesh.quaternion.slerp(targetQuat, Math.min(1, dt * 6));
 
-              // Fire celebratory confetti once per revealed draw
+              // Fire confetti only if we just finished animating live (not when loading old completed draws!)
               const confettiKey = `${props.animationStartMs ?? props.status}:${props.winnerNum}`;
-              if (
-                isExtracting &&
-                lastConfettiDrawRef.current !== confettiKey
-              ) {
+              if (isExtracting && lastConfettiDrawRef.current !== confettiKey) {
                 lastConfettiDrawRef.current = confettiKey;
                 launchConfetti();
               }
             } else {
               // 3-phase organic extraction:
-              //   Phase A (0.00 -> 0.66): Organic gravity-accelerated roll down U-channel zigzag, resting naturally
-              //   Phase B (0.66 -> 0.73): Brief dramatic pause in whatever orientation the ball landed
-              //   Phase C (0.73 -> 1.00): Slow smooth reveal rotating numbered face toward camera (+Z)
-              const rollPhaseEnd = 0.66;
-              const revealPhaseStart = 0.73;
+              //   Phase A (0.00 -> 0.58): True 3D end-over-end tumbling roll down rounded chute, stopping naturally
+              //   Phase B (0.58 -> 0.67): Natural rest pause (~0.45s) in landed random orientation
+              //   Phase C (0.67 -> 1.00): Slow smooth reveal (~1.65s) turning nearer numbered face toward +Z
+              const rollEnd = 0.58;
+              const revealStart = 0.67;
 
-              if (extractProgress <= rollPhaseEnd) {
-                const rollT = extractProgress / rollPhaseEnd;
-                const prevRollT = Math.max(0, (extractProgress - 0.012) / rollPhaseEnd);
+              if (!exitTumbleSeeded) {
+                exitTumbleSeeded = true;
+                // Seed a genuinely sideways/tilted starting orientation so ball doesn't show its number on exit
+                m.mesh.quaternion.setFromEuler(
+                  new THREE.Euler(0.95, 1.35 + (m.num % 5) * 0.35, 0.72)
+                );
+              }
+
+              if (extractProgress <= rollEnd) {
+                const rollT = extractProgress / rollEnd;
+                const prevRollT = Math.max(0, (extractProgress - 0.012) / rollEnd);
                 sampleZigzagPath(prevRollT, TMP_RAMP_PREV);
                 sampleZigzagPath(rollT, TMP_RAMP_POS);
                 m.pos.copy(TMP_RAMP_POS);
@@ -994,21 +1031,30 @@ export default function SphereCanvas({
                 const dist = TMP_RAMP_DIR.length();
                 if (dist > 0.0001) {
                   TMP_RAMP_DIR.divideScalar(dist);
-                  TMP_AXIS.crossVectors(UP_VEC, TMP_RAMP_DIR).normalize();
-                  if (TMP_AXIS.lengthSq() > 0.0001) {
-                    TMP_QUAT.setFromAxisAngle(TMP_AXIS, (dist / m.radius) * 0.92);
+                  // Floor normal perpendicular to chute direction in X-Y plane, tilted forward slightly
+                  TMP_FLOOR_NORMAL.set(-TMP_RAMP_DIR.y, TMP_RAMP_DIR.x, 0.35).normalize();
+                  TMP_ROLL_AXIS.crossVectors(TMP_FLOOR_NORMAL, TMP_RAMP_DIR).normalize();
+                  if (TMP_ROLL_AXIS.lengthSq() > 0.0001) {
+                    // Realistic rolling spin around chute axis
+                    TMP_QUAT.setFromAxisAngle(TMP_ROLL_AXIS, (dist / m.radius) * 1.15);
                     m.mesh.quaternion.premultiply(TMP_QUAT);
                   }
+                  // Natural secondary cross-axis tumble so white sides & numbers flash organically
+                  TMP_QUAT.setFromAxisAngle(TMP_RAMP_DIR, (dist / m.radius) * 0.42);
+                  m.mesh.quaternion.premultiply(TMP_QUAT);
                 }
-              } else if (extractProgress < revealPhaseStart) {
-                // Resting naturally in cradle just before the slow reveal turn
+              } else if (extractProgress < revealStart) {
+                // Rest completely motionless in whatever random orientation the ball landed in!
                 TMP_RAMP_POS.copy(ZIGZAG_WAYPOINTS[ZIGZAG_WAYPOINTS.length - 1]);
                 m.pos.copy(TMP_RAMP_POS);
                 m.mesh.position.copy(m.pos);
                 m.mesh.scale.setScalar(1.25);
               } else {
-                // Slow graceful turn toward the nearer numbered face + gentle zoom spotlight
-                const revealT = Math.min(1, (extractProgress - revealPhaseStart) / (1 - revealPhaseStart));
+                if (!restQuatCaptured) {
+                  restQuatCaptured = true;
+                  TMP_REST_QUAT.copy(m.mesh.quaternion);
+                }
+                const revealT = Math.min(1, (extractProgress - revealStart) / (1 - revealStart));
                 const smoothReveal =
                   revealT < 0.5
                     ? 2 * revealT * revealT
@@ -1019,13 +1065,14 @@ export default function SphereCanvas({
                 m.mesh.position.copy(m.pos);
                 m.mesh.scale.setScalar(1.25 + smoothReveal * 0.3);
 
-                TMP_LOCAL_Z.set(0, 0, 1).applyQuaternion(m.mesh.quaternion);
+                // Exact slow smooth slerp from resting pose -> nearer numbered face toward +Z
+                TMP_LOCAL_Z.set(0, 0, 1).applyQuaternion(TMP_REST_QUAT);
                 const targetQuat =
                   TMP_LOCAL_Z.dot(TMP_CAM_FORWARD) >= 0 ? TMP_TARGET_QUAT_A : TMP_TARGET_QUAT_B;
-                m.mesh.quaternion.slerp(targetQuat, Math.min(1, dt * (1.8 + smoothReveal * 3.8)));
+                m.mesh.quaternion.copy(TMP_REST_QUAT).slerp(targetQuat, smoothReveal);
 
                 const confettiKey = `${props.animationStartMs ?? props.status}:${props.winnerNum}`;
-                if (revealT > 0.88 && lastConfettiDrawRef.current !== confettiKey) {
+                if (revealT >= 0.92 && lastConfettiDrawRef.current !== confettiKey) {
                   lastConfettiDrawRef.current = confettiKey;
                   launchConfetti();
                 }
@@ -1034,47 +1081,43 @@ export default function SphereCanvas({
             continue;
           }
 
-          // Keep non-winning marbles inside sphere at natural scale
           m.mesh.scale.setScalar(1);
-
-          // Apply gravity
           m.vel.y += GRAVITY * dt;
 
-          // Subtle lateral agitation only when actually spinning fast for authentic mixing
-          if (isSpinning && Math.abs(drumVel) > 1.4) {
-            const agit = Math.min(3.5, Math.abs(drumVel) * 0.45);
-            m.vel.x += Math.sin(nowPerf * 0.008 + i * 1.7) * agit * dt;
-            m.vel.z += Math.cos(nowPerf * 0.007 + i * 2.3) * agit * dt;
+          // Subtle lateral agitation in Z/depth when spinning briskly for authentic 3D mixing
+          if (isSpinning && Math.abs(drumVel) > 1.8) {
+            const agit = Math.min(3.8, Math.abs(drumVel) * 0.42);
+            m.vel.z += Math.sin(nowPerf * 0.009 + i * 1.9) * agit * dt;
+            m.vel.x += Math.cos(nowPerf * 0.007 + i * 1.3) * (agit * 0.45) * dt;
           }
 
           m.pos.addScaledVector(m.vel, dt);
 
-          // Interior baffle impulse collisions (sign matches drumGroup.rotation.x: theta - drumAngle)
+          // Interior baffles sweeping in X-Y plane (world angle = theta - drumAngle for rotation.z = -drumAngle)
           if (props.bafflesEnabled && isSpinning) {
             for (let b = 0; b < baffleAngles.length; b += 1) {
               const theta = baffleAngles[b] - drumAngle;
-              const by = Math.sin(theta) * (SPHERE_RADIUS - 0.22);
-              const bz = Math.cos(theta) * (SPHERE_RADIUS - 0.22);
-              TMP_BAFFLE_LOCAL.set(m.pos.x, m.pos.y - by, m.pos.z - bz);
+              const bx = Math.cos(theta) * (SPHERE_RADIUS - 0.26);
+              const by = Math.sin(theta) * (SPHERE_RADIUS - 0.26);
+              TMP_BAFFLE_LOCAL.set(m.pos.x - bx, m.pos.y - by, 0);
               const d = TMP_BAFFLE_LOCAL.length();
-              const hitR = m.radius + 0.16;
-              if (d < hitR && Math.abs(m.pos.x) < SPHERE_RADIUS * 0.58) {
-                TMP_NORMAL.set(0, -Math.sin(theta), -Math.cos(theta)).normalize();
-                TMP_BAFFLE_VEL.set(0, -drumVel * bz, drumVel * by);
-                m.vel.lerp(TMP_BAFFLE_VEL, 0.34);
-                m.vel.addScaledVector(TMP_NORMAL, Math.abs(drumVel) * 0.35);
-                m.pos.addScaledVector(TMP_NORMAL, (hitR - d) * 0.45);
+              const hitR = m.radius + 0.22;
+              if (d < hitR && Math.abs(m.pos.z) < SPHERE_RADIUS * 0.56) {
+                TMP_NORMAL.set(-Math.cos(theta), -Math.sin(theta), 0).normalize();
+                // Tangential velocity of baffle for omega = (0, 0, -drumVel): (drumVel * by, -drumVel * bx, 0)
+                TMP_BAFFLE_VEL.set(drumVel * by, -drumVel * bx, 0);
+                m.vel.lerp(TMP_BAFFLE_VEL, 0.36);
+                m.vel.addScaledVector(TMP_NORMAL, Math.abs(drumVel) * 0.32);
+                m.pos.addScaledVector(TMP_NORMAL, (hitR - d) * 0.48);
               }
             }
           }
         }
 
         // --- Step 2: 3 constraint-relaxation iterations (marble-marble FIRST, sphere wall SECOND) ---
-        // Resolves pile pressure stably so marbles NEVER snap-bounce off the wall in a loop.
         for (let iter = 0; iter < 3; iter += 1) {
           const applyImpulse = iter === 0;
 
-          // Marble-marble collisions (strictly addScaledVector, NEVER subScaledVector)
           for (let i = 0; i < marbles.length; i += 1) {
             const a = marbles[i];
             if (a.isWinner && (extractProgress > 0 || showWinnerInVitrine)) continue;
@@ -1103,7 +1146,6 @@ export default function SphereCanvas({
                     a.vel.addScaledVector(TMP_NORMAL, -impulse);
                     b.vel.addScaledVector(TMP_NORMAL, impulse);
                   } else if (vn < 0) {
-                    // Dead-zone damping eliminates micro-jitter in resting pile
                     const impulse = -vn * 0.5;
                     a.vel.addScaledVector(TMP_NORMAL, -impulse);
                     b.vel.addScaledVector(TMP_NORMAL, impulse);
@@ -1113,7 +1155,6 @@ export default function SphereCanvas({
             }
           }
 
-          // Sphere inner-wall containment (always resolved LAST in each iteration)
           for (let i = 0; i < marbles.length; i += 1) {
             const m = marbles[i];
             if (m.isWinner && (extractProgress > 0 || showWinnerInVitrine)) continue;
@@ -1126,27 +1167,26 @@ export default function SphereCanvas({
               m.pos.copy(TMP_NORMAL).multiplyScalar(maxDist);
 
               if (applyImpulse) {
-                // Wall linear velocity from drum rotation around X axis: omega = (drumVel, 0, 0)
-                const wallVelY = -drumVel * m.pos.z;
-                const wallVelZ = drumVel * m.pos.y;
-                TMP_REL_VEL.set(m.vel.x, m.vel.y - wallVelY, m.vel.z - wallVelZ);
+                // Wall velocity for Z-axis rotation omega = (0, 0, -drumVel): (drumVel * y, -drumVel * x, 0)
+                const wallVelX = drumVel * m.pos.y;
+                const wallVelY = -drumVel * m.pos.x;
+                TMP_REL_VEL.set(m.vel.x - wallVelX, m.vel.y - wallVelY, m.vel.z);
 
                 const vn = TMP_REL_VEL.dot(TMP_NORMAL);
                 if (vn > 0.35) {
-                  const restitution = isSpinning ? 0.25 : 0.0;
+                  const restitution = isSpinning ? 0.24 : 0.0;
                   m.vel.addScaledVector(TMP_NORMAL, -(1 + restitution) * vn);
                 } else if (vn > 0) {
                   m.vel.addScaledVector(TMP_NORMAL, -vn);
                 }
 
-                // Friction transfers drum spin into marble lift & rotation
-                const friction = isSpinning ? 0.16 : 0.32;
+                const friction = isSpinning ? 0.18 : 0.32;
                 TMP_TANGENT.copy(TMP_REL_VEL).addScaledVector(TMP_NORMAL, -Math.max(0, vn));
                 m.vel.addScaledVector(TMP_TANGENT, -friction);
 
                 if (isSpinning) {
                   TMP_AXIS.crossVectors(TMP_NORMAL, TMP_TANGENT);
-                  m.angVel.addScaledVector(TMP_AXIS, 0.32);
+                  m.angVel.addScaledVector(TMP_AXIS, 0.36);
                 }
               }
             }
@@ -1177,12 +1217,12 @@ export default function SphereCanvas({
           }
         }
 
-        // Project 3D right-hand crank handle position for the animated tutorial ring
+        // Project front-facing crank wheel center for the animated circular tutorial ring
         if (crankHintElRef.current && renderer) {
           const w = renderer.domElement.clientWidth;
           const h = renderer.domElement.clientHeight;
           if (w > 0 && h > 0) {
-            TMP_CRANK_PROJ.set(SPHERE_RADIUS + 1.15, 0.35, 0).project(camera);
+            TMP_CRANK_PROJ.set(CRANK_WHEEL_X, CRANK_WHEEL_Y, CRANK_WHEEL_Z).project(camera);
             const px = (TMP_CRANK_PROJ.x * 0.5 + 0.5) * w;
             const py = (-TMP_CRANK_PROJ.y * 0.5 + 0.5) * h;
             crankHintElRef.current.style.left = `${px}px`;
@@ -1216,12 +1256,12 @@ export default function SphereCanvas({
         cancelAnimationFrame(rafId);
       };
     }
-  }, [poolKey, eligibleNumbers]);
+  }, [poolKey]);
 
   if (webglFailed) {
     return (
       <div
-        className={`relative flex w-full flex-col items-center justify-center rounded-3xl border border-sky-400/25 bg-slate-900/70 p-8 text-center ${
+        className={`sphere-drum-stage relative flex w-full flex-col items-center justify-center rounded-3xl border border-sky-400/25 bg-slate-900/70 p-8 text-center ${
           compact ? 'h-[360px]' : 'h-[430px] sm:h-[500px]'
         }`}
       >
@@ -1234,7 +1274,7 @@ export default function SphereCanvas({
           Vista 2D alternativa (WebGL no disponible en este dispositivo)
         </p>
         <p className="mt-1 text-xs text-slate-400">
-          Rango activo: {minNum}–{maxNum} · {eligibleNumbers.length} bolas elegibles
+          Rango activo: {minNum}–{maxNum} · {eligibleCount} bolas elegibles
         </p>
       </div>
     );
@@ -1249,29 +1289,29 @@ export default function SphereCanvas({
       <div
         ref={containerRef}
         className={`h-full w-full ${canDrag ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'}`}
-        aria-label="Bombo 3D de sorteos con manivela lateral derecha"
+        aria-label="Bombo 3D de sorteos con manivela frontal derecha"
       />
 
-      {/* Celebratory confetti burst overlay (zero extra dependencies) */}
+      {/* Celebratory confetti burst overlay */}
       <canvas
         ref={confettiCanvasRef}
         className="pointer-events-none absolute inset-0 z-20 h-full w-full"
         aria-hidden="true"
       />
 
-      {/* Projected animated crank zone ring + top instruction pill for manual mode */}
+      {/* Animated circular guide ring directly over the front-facing crank wheel */}
       {shouldShowHint && (
         <>
           <div
             ref={crankHintElRef}
             className="pointer-events-none absolute z-10 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center"
-            style={{ left: '78%', top: '38%' }}
+            style={{ left: '78%', top: '42%' }}
           >
-            <div className="relative flex h-24 w-24 items-center justify-center">
+            <div className="relative flex h-28 w-28 items-center justify-center">
               <span className="animate-live-ring absolute inset-0 rounded-full border-2 border-dashed border-sky-300/75" />
               <svg
                 viewBox="0 0 64 64"
-                className="animate-crank-hint h-20 w-20 text-sky-300 drop-shadow-[0_0_8px_rgba(56,189,248,0.8)]"
+                className="animate-crank-hint h-24 w-24 text-sky-300 drop-shadow-[0_0_8px_rgba(56,189,248,0.85)]"
                 fill="none"
                 stroke="currentColor"
                 strokeWidth="2.8"
@@ -1282,7 +1322,6 @@ export default function SphereCanvas({
                 <path d="M50 32a18 18 0 1 1-6.5-13.8" />
                 <path d="M43 9l2.4 9.6-9.6-1.4" />
               </svg>
-              <span className="h-3 w-3 rounded-full bg-sky-300 shadow-[0_0_12px_rgba(56,189,248,1)]" />
             </div>
             <span className="mt-1 whitespace-nowrap rounded-full border border-sky-300/45 bg-slate-950/85 px-2.5 py-0.5 text-[11px] font-bold text-sky-100 shadow-md">
               Gira la manivela aquí
@@ -1290,8 +1329,8 @@ export default function SphereCanvas({
           </div>
 
           <div className="pointer-events-none absolute inset-x-0 top-4 flex justify-center px-4">
-            <div className="flex items-center gap-2 rounded-full border border-sky-300/35 bg-slate-950/75 px-3.5 py-1.5 text-xs font-medium text-sky-100 shadow-lg backdrop-blur-md">
-              <span>Arrastra en círculo o arriba/abajo sobre la manivela</span>
+            <div className="rounded-full border border-sky-300/35 bg-slate-950/75 px-3.5 py-1.5 text-xs font-medium text-sky-100 shadow-lg backdrop-blur-md">
+              Arrastra en círculo la manivela o la esfera
             </div>
           </div>
         </>
@@ -1328,7 +1367,7 @@ export default function SphereCanvas({
       </div>
 
       <div className="pointer-events-none absolute bottom-3 right-3 rounded-full border border-white/10 bg-slate-950/65 px-3 py-1 text-[11px] font-medium text-sky-200 backdrop-blur-sm">
-        {eligibleNumbers.length} bolas · {minNum}–{maxNum}
+        {eligibleCount} bolas · {minNum}–{maxNum}
       </div>
     </div>
   );

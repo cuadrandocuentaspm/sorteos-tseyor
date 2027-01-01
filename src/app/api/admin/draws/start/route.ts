@@ -13,8 +13,8 @@ import type { DrawRow } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 
-const AUTO_ANIMATION_DURATION_MS = 6500;
-const MANUAL_ANIMATION_DURATION_MS = 5500;
+const AUTO_ANIMATION_DURATION_MS = 10200;
+const MANUAL_ANIMATION_DURATION_MS = 5600;
 
 export async function POST(request: Request) {
   const startedClock = performance.now();
