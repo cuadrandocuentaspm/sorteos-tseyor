@@ -20,7 +20,7 @@ export default function ExcludedTray({ excludedNumbers, windowSize }: ExcludedTr
             {windowSize ? ` (últimos ${windowSize} ganadores)` : ''}
           </span>
         </div>
-        <span className="text-[11px] text-amber-200/80">
+        <span className="excluded-count-label text-[11px] font-semibold text-amber-200/90">
           {excludedNumbers.length} {excludedNumbers.length === 1 ? 'excluido' : 'excluidos'}
         </span>
       </div>

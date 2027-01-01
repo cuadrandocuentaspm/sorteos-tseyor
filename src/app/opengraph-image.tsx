@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { ImageResponse } from 'next/og';
 
 export const alt = 'Sorteos en Directo — TSEYOR';
@@ -8,6 +10,9 @@ export const size = {
 export const contentType = 'image/png';
 
 export default function OpenGraphImage() {
+  const sealBytes = readFileSync(join(process.cwd(), 'public', 'sello-tseyor.png'));
+  const sealSrc = `data:image/png;base64,${sealBytes.toString('base64')}`;
+
   return new ImageResponse(
     (
       <div
@@ -19,7 +24,7 @@ export default function OpenGraphImage() {
           justifyContent: 'space-between',
           padding: '64px 80px',
           background:
-            'radial-gradient(circle at 75% 45%, #124e8a 0%, #0a2548 48%, #051122 100%)',
+            'radial-gradient(circle at 76% 48%, #3B7DDD 0%, #153E90 42%, #07142B 100%)',
           color: '#f8fafc',
           fontFamily: 'system-ui, sans-serif',
         }}
@@ -38,8 +43,8 @@ export default function OpenGraphImage() {
               alignItems: 'center',
               gap: '12px',
               fontSize: '24px',
-              letterSpacing: '0.18em',
-              color: '#7dd3fc',
+              letterSpacing: '0.2em',
+              color: '#cfe0fa',
               fontWeight: 700,
             }}
           >
@@ -59,45 +64,20 @@ export default function OpenGraphImage() {
             style={{
               fontSize: '28px',
               lineHeight: 1.4,
-              color: '#cbd5e1',
+              color: '#dbeafe',
             }}
           >
             Bombo 3D transparente sincronizado, resultados verificables e historial anual.
           </div>
         </div>
 
-        <div
-          style={{
-            width: '330px',
-            height: '330px',
-            borderRadius: '999px',
-            background:
-              'radial-gradient(circle at 32% 28%, rgba(224,242,254,0.92) 0%, rgba(56,189,248,0.45) 40%, rgba(12,74,110,0.82) 100%)',
-            border: '5px solid rgba(186,230,253,0.6)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            position: 'relative',
-          }}
-        >
-          <div
-            style={{
-              width: '132px',
-              height: '132px',
-              borderRadius: '999px',
-              background: '#f8fafc',
-              border: '8px solid #0284c7',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontSize: '60px',
-              fontWeight: 800,
-              color: '#0b2545',
-            }}
-          >
-            40
-          </div>
-        </div>
+        <img
+          src={sealSrc}
+          alt="Sello de TSEYOR"
+          width={310}
+          height={310}
+          style={{ objectFit: 'contain' }}
+        />
       </div>
     ),
     { ...size }

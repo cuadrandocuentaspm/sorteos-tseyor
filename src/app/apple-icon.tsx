@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { ImageResponse } from 'next/og';
 
 export const size = {
@@ -7,6 +9,9 @@ export const size = {
 export const contentType = 'image/png';
 
 export default function AppleIcon() {
+  const sealBytes = readFileSync(join(process.cwd(), 'public', 'sello-tseyor.png'));
+  const sealSrc = `data:image/png;base64,${sealBytes.toString('base64')}`;
+
   return new ImageResponse(
     (
       <div
@@ -16,40 +21,17 @@ export default function AppleIcon() {
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          background: 'linear-gradient(145deg, #071529 0%, #0d3163 60%, #115e8c 100%)',
+          background: 'linear-gradient(145deg, #07142B 0%, #153E90 65%, #3B7DDD 100%)',
+          padding: '18px',
         }}
       >
-        <div
-          style={{
-            width: '116px',
-            height: '116px',
-            borderRadius: '999px',
-            background:
-              'radial-gradient(circle at 32% 28%, rgba(186,230,253,0.92) 0%, rgba(56,189,248,0.45) 45%, rgba(12,74,110,0.8) 100%)',
-            border: '3px solid rgba(186,230,253,0.65)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-        >
-          <div
-            style={{
-              width: '54px',
-              height: '54px',
-              borderRadius: '999px',
-              background: '#f8fafc',
-              border: '4px solid #0284c7',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              fontSize: '28px',
-              fontWeight: 800,
-              color: '#0b2545',
-            }}
-          >
-            T
-          </div>
-        </div>
+        <img
+          src={sealSrc}
+          alt="Sello de TSEYOR"
+          width={144}
+          height={144}
+          style={{ objectFit: 'contain' }}
+        />
       </div>
     ),
     { ...size }

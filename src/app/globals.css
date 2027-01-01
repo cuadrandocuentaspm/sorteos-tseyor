@@ -7,6 +7,9 @@
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
+  --tseyor-royal: #153e90;
+  --tseyor-azure: #3b7ddd;
+  --tseyor-ice: #9ab9e6;
 }
 
 [data-theme="light"] {
@@ -15,24 +18,27 @@
 
 body {
   background:
-    radial-gradient(ellipse 80% 50% at 50% -15%, rgba(14, 165, 233, 0.16), transparent 60%),
-    radial-gradient(ellipse 60% 40% at 85% 95%, rgba(2, 132, 199, 0.12), transparent 60%),
-    linear-gradient(180deg, #061224 0%, #081830 55%, #050f1e 100%);
+    radial-gradient(ellipse 82% 52% at 50% -12%, rgba(59, 125, 221, 0.24), transparent 62%),
+    radial-gradient(ellipse 60% 42% at 88% 95%, rgba(21, 62, 144, 0.28), transparent 62%),
+    linear-gradient(180deg, #07142b 0%, #0d244d 54%, #050e20 100%);
   background-attachment: fixed;
   transition: background 0.25s ease, color 0.25s ease;
 }
 
-/* Light theme surface & typography overrides (keeps 3D drum stage deep sapphire for marble contrast) */
+/* Light theme — authentic TSEYOR sky-alabaster + royal blue + crisp white */
 [data-theme="light"] body {
   background:
-    radial-gradient(ellipse 80% 45% at 50% -10%, rgba(56, 189, 248, 0.18), transparent 60%),
-    linear-gradient(180deg, #f8fafc 0%, #eef5fc 55%, #e6eef7 100%);
+    radial-gradient(ellipse 82% 48% at 50% -10%, rgba(154, 185, 230, 0.36), transparent 62%),
+    linear-gradient(180deg, #f4f8fe 0%, #ebf2fc 55%, #e6effb 100%);
   color: #0f172a;
 }
 
 [data-theme="light"] header h1,
 [data-theme="light"] h2,
-[data-theme="light"] h3,
+[data-theme="light"] h3 {
+  color: #153e90 !important;
+}
+
 [data-theme="light"] .text-white:not(.sphere-drum-stage *):not(.bg-rose-600):not(.bg-rose-600\/85):not(.bg-amber-600) {
   color: #0f172a !important;
 }
@@ -44,8 +50,8 @@ body {
 [data-theme="light"] .bg-slate-900\/75,
 [data-theme="light"] .bg-slate-900\/80,
 [data-theme="light"] .bg-slate-900 {
-  background-color: rgba(255, 255, 255, 0.92) !important;
-  border-color: rgba(15, 23, 42, 0.12) !important;
+  background-color: rgba(255, 255, 255, 0.94) !important;
+  border-color: rgba(21, 62, 144, 0.14) !important;
 }
 
 [data-theme="light"] .bg-slate-950\/50,
@@ -55,15 +61,16 @@ body {
 [data-theme="light"] .bg-slate-950\/75,
 [data-theme="light"] .bg-slate-950\/80,
 [data-theme="light"] .bg-slate-950 {
-  background-color: #f1f5f9 !important;
-  border-color: rgba(15, 23, 42, 0.12) !important;
+  background-color: #edf3fc !important;
+  border-color: rgba(21, 62, 144, 0.14) !important;
   color: #0f172a !important;
 }
 
 [data-theme="light"] .sphere-drum-stage .bg-slate-950\/65,
-[data-theme="light"] .sphere-drum-stage .bg-slate-950\/75 {
-  background-color: rgba(2, 6, 23, 0.72) !important;
-  border-color: rgba(255, 255, 255, 0.16) !important;
+[data-theme="light"] .sphere-drum-stage .bg-slate-950\/75,
+[data-theme="light"] .sphere-drum-stage .bg-slate-950\/85 {
+  background-color: rgba(7, 20, 43, 0.78) !important;
+  border-color: rgba(154, 185, 230, 0.28) !important;
   color: #f8fafc !important;
 }
 
@@ -80,8 +87,9 @@ body {
 
 [data-theme="light"] .text-sky-100:not(.sphere-drum-stage *),
 [data-theme="light"] .text-sky-200:not(.sphere-drum-stage *),
-[data-theme="light"] .text-sky-300:not(.sphere-drum-stage *) {
-  color: #0369a1 !important;
+[data-theme="light"] .text-sky-300:not(.sphere-drum-stage *),
+[data-theme="light"] .text-sky-300\/90:not(.sphere-drum-stage *) {
+  color: #153e90 !important;
 }
 
 [data-theme="light"] .text-emerald-100,
@@ -91,34 +99,36 @@ body {
 }
 
 [data-theme="light"] .text-amber-100,
-[data-theme="light"] .text-amber-200 {
+[data-theme="light"] .text-amber-200,
+[data-theme="light"] .text-amber-200\/80,
+[data-theme="light"] .excluded-count-label {
   color: #92400e !important;
 }
 
 [data-theme="light"] .border-white\/8,
 [data-theme="light"] .border-white\/10,
 [data-theme="light"] .border-white\/15 {
-  border-color: rgba(15, 23, 42, 0.12) !important;
+  border-color: rgba(21, 62, 144, 0.14) !important;
 }
 
 [data-theme="light"] .divide-white\/8 > :not(:first-child) {
-  border-color: rgba(15, 23, 42, 0.1) !important;
+  border-color: rgba(21, 62, 144, 0.1) !important;
 }
 
 [data-theme="light"] .theme-toggle-btn {
   background-color: #ffffff !important;
-  color: #0369a1 !important;
-  border-color: rgba(15, 23, 42, 0.14) !important;
+  color: #153e90 !important;
+  border-color: rgba(21, 62, 144, 0.2) !important;
 }
 
 [data-theme="light"] .stats-capture-card {
-  background-color: #f8fafc !important;
-  border-color: rgba(2, 132, 199, 0.25) !important;
+  background-color: #f4f8fe !important;
+  border-color: rgba(21, 62, 144, 0.24) !important;
 }
 
 [data-theme="light"] .winner-result-card {
-  background: linear-gradient(135deg, #ffffff 0%, #f0f9ff 55%, #e0f2fe 100%) !important;
-  border-color: rgba(2, 132, 199, 0.35) !important;
+  background: linear-gradient(135deg, #ffffff 0%, #eff5fd 55%, #dce8fa 100%) !important;
+  border-color: rgba(21, 62, 144, 0.3) !important;
 }
 
 @keyframes pulseRing {
@@ -156,14 +166,14 @@ body {
 }
 
 ::-webkit-scrollbar-track {
-  background: rgba(15, 23, 42, 0.4);
+  background: rgba(7, 20, 43, 0.45);
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(56, 189, 248, 0.28);
+  background: rgba(59, 125, 221, 0.4);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(56, 189, 248, 0.45);
+  background: rgba(154, 185, 230, 0.65);
 }

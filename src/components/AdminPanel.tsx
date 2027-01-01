@@ -11,7 +11,6 @@ import {
   LogOut,
   Play,
   PlusCircle,
-  ShieldCheck,
   Sparkles,
   Square,
   Trash2,
@@ -583,9 +582,13 @@ export default function AdminPanel() {
       <div className="mx-auto flex min-h-screen w-full max-w-md flex-col justify-center px-4 py-10">
         <div className="rounded-3xl border border-sky-400/25 bg-slate-900/75 p-6 shadow-2xl backdrop-blur-md sm:p-8">
           <div className="mb-5 flex items-center gap-3">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-sky-500/20 text-sky-300">
-              <ShieldCheck className="h-6 w-6" />
-            </div>
+            <img
+              src="/sello-tseyor.png"
+              alt="Sello de TSEYOR"
+              width={48}
+              height={48}
+              className="h-12 w-12 shrink-0 rounded-full shadow-[0_0_18px_rgba(59,125,221,0.4)]"
+            />
             <div>
               <p className="text-xs font-bold uppercase tracking-widest text-sky-300">
                 Acceso restringido
@@ -657,13 +660,22 @@ export default function AdminPanel() {
   return (
     <div className="mx-auto w-full max-w-6xl px-4 py-5 sm:px-6 sm:py-7">
       <header className="mb-5 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <p className="text-[11px] font-bold uppercase tracking-[0.22em] text-sky-300">
-            TSEYOR · Panel privado
-          </p>
-          <h1 className="text-2xl font-extrabold text-white sm:text-3xl">
-            Gestión de Sorteos en Directo
-          </h1>
+        <div className="flex items-center gap-3">
+          <img
+            src="/sello-tseyor.png"
+            alt="Sello de TSEYOR"
+            width={44}
+            height={44}
+            className="h-11 w-11 shrink-0 rounded-full shadow-[0_0_16px_rgba(59,125,221,0.35)]"
+          />
+          <div>
+            <p className="text-[11px] font-bold uppercase tracking-[0.22em] text-sky-300">
+              TSEYOR · Panel privado
+            </p>
+            <h1 className="text-2xl font-extrabold text-white sm:text-3xl">
+              Gestión de Sorteos en Directo
+            </h1>
+          </div>
         </div>
         <div className="flex items-center gap-2">
           <ThemeToggle />

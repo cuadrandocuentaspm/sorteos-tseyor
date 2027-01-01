@@ -45,9 +45,13 @@ interface ConfettiParticle {
   vx: number;
   vy: number;
   size: number;
+  shape: 'rect' | 'streamer' | 'circle';
   color: string;
   rotation: number;
   vRot: number;
+  flip: number;
+  vFlip: number;
+  swayPhase: number;
   alpha: number;
 }
 
@@ -58,7 +62,8 @@ const CRANK_WHEEL_Z = 0.22;
 const GRAVITY = -13.2;
 const BAFFLE_COUNT = 4;
 const AUTO_TOTAL_TURNS_RAD = 7.5 * Math.PI * 2; // 7.5 full turns before extracting the ball
-const CONFETTI_COLORS = ['#38bdf8', '#fbbf24', '#ffffff', '#34d399', '#60a5fa', '#fde047'];
+// Authentic TSEYOR palette + subtle celebratory gold
+const CONFETTI_COLORS = ['#153E90', '#3B7DDD', '#9AB9E6', '#FFFFFF', '#60A5FA', '#FBBF24'];
 
 // Pre-allocated reusable math buffers (no per-frame GC churn & zero sub-scaled calls)
 const TMP_DIFF = new THREE.Vector3();
@@ -81,24 +86,29 @@ const TMP_CRANK_PROJ = new THREE.Vector3();
 const TMP_RAMP_PREV = new THREE.Vector3();
 const TMP_RAMP_POS = new THREE.Vector3();
 const TMP_RAMP_DIR = new THREE.Vector3();
-const UP_VEC = new THREE.Vector3(0, 1, 0);
 const WINNER_SCALE_VEC = new THREE.Vector3(1.55, 1.55, 1.55);
 
-// Clean symmetrical 3-slope zigzag waypoints from sphere bottom outlet to center showcase cradle
+// Smooth continuous spline centerline for the realistic twin-tube chrome lottery rail
 const ZIGZAG_WAYPOINTS = [
-  new THREE.Vector3(0, -SPHERE_RADIUS + 0.04, 0.14),
-  new THREE.Vector3(0, -2.56, 0.24),
+  new THREE.Vector3(0, -SPHERE_RADIUS + 0.02, 0.14),
+  new THREE.Vector3(0, -2.56, 0.22),
   new THREE.Vector3(-1.42, -3.14, 0.34),
   new THREE.Vector3(1.36, -3.86, 0.44),
-  new THREE.Vector3(0, -4.64, 0.54),
+  new THREE.Vector3(0, -4.6, 0.54),
 ];
 
-const ZIGZAG_SEG_LENGTHS: number[] = [];
-let ZIGZAG_TOTAL_LENGTH = 0;
-for (let i = 0; i < ZIGZAG_WAYPOINTS.length - 1; i += 1) {
-  const len = ZIGZAG_WAYPOINTS[i].distanceTo(ZIGZAG_WAYPOINTS[i + 1]);
-  ZIGZAG_SEG_LENGTHS.push(len);
-  ZIGZAG_TOTAL_LENGTH += len;
+const RAIL_CURVE = new THREE.CatmullRomCurve3(ZIGZAG_WAYPOINTS, false, 'catmullrom', 0.35);
+
+// Helper: ease arc progress along the smooth spline with gravity acceleration + soft landing in cradle
+function sampleZigzagPath(t: number, out: THREE.Vector3): { segIndex: number } {
+  const clamped = Math.max(0, Math.min(1, t));
+  // Smooth S-like gravity acceleration down the chute, then gentle deceleration settling into cradle
+  const eased =
+    clamped < 0.72
+      ? Math.pow(clamped / 0.72, 1.18) * 0.8
+      : 0.8 + (1 - Math.pow(1 - (clamped - 0.72) / 0.28, 2.25)) * 0.2;
+  RAIL_CURVE.getPointAt(Math.max(0, Math.min(1, eased)), out);
+  return { segIndex: Math.min(3, Math.floor(eased * 4)) };
 }
 
 function createMarbleTexture(num: number): THREE.CanvasTexture {
@@ -157,37 +167,6 @@ function createMarbleTexture(num: number): THREE.CanvasTexture {
   return texture;
 }
 
-function sampleZigzagPath(t: number, out: THREE.Vector3): { segIndex: number } {
-  const clamped = Math.max(0, Math.min(1, t));
-  const overallDist = clamped * ZIGZAG_TOTAL_LENGTH;
-  let accum = 0;
-  let idx = 0;
-  for (let i = 0; i < ZIGZAG_SEG_LENGTHS.length; i += 1) {
-    if (accum + ZIGZAG_SEG_LENGTHS[i] >= overallDist || i === ZIGZAG_SEG_LENGTHS.length - 1) {
-      idx = i;
-      break;
-    }
-    accum += ZIGZAG_SEG_LENGTHS[i];
-  }
-
-  const segLen = Math.max(0.0001, ZIGZAG_SEG_LENGTHS[idx]);
-  const rawLocal = Math.max(0, Math.min(1, (overallDist - accum) / segLen));
-  const isFinal = idx === ZIGZAG_SEG_LENGTHS.length - 1;
-
-  // Natural gravity acceleration along slopes + gentle deceleration settling into cradle
-  const easedLocal = isFinal
-    ? 1 - Math.pow(1 - rawLocal, 2.35)
-    : Math.pow(rawLocal, 1.25);
-
-  out.lerpVectors(ZIGZAG_WAYPOINTS[idx], ZIGZAG_WAYPOINTS[idx + 1], easedLocal);
-
-  // Subtle organic bounce just after hitting each rounded corner elbow
-  if (idx >= 1 && !isFinal) {
-    out.y += Math.sin(rawLocal * Math.PI) * 0.055;
-  }
-  return { segIndex: idx };
-}
-
 export default function SphereCanvas({
   minNum,
   maxNum,
@@ -236,25 +215,40 @@ export default function SphereCanvas({
     canvas.width = width;
     canvas.height = height;
 
-    const originX = width * 0.5;
-    const originY = height * 0.72;
-    const particles: ConfettiParticle[] = [];
-    for (let i = 0; i < 105; i += 1) {
-      const angle = -Math.PI * 0.5 + (Math.random() - 0.5) * Math.PI * 1.15;
-      const speed = 3.4 + Math.random() * 6.8;
-      particles.push({
-        x: originX + (Math.random() - 0.5) * 44,
-        y: originY + (Math.random() - 0.5) * 18,
-        vx: Math.cos(angle) * speed,
-        vy: Math.sin(angle) * speed - 1.6,
-        size: 5 + Math.random() * 6,
-        color: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
-        rotation: Math.random() * Math.PI * 2,
-        vRot: (Math.random() - 0.5) * 0.25,
-        alpha: 1,
-      });
-    }
-    confettiParticlesRef.current = particles;
+    const spawnBurst = (
+      count: number,
+      ox: number,
+      oy: number,
+      spread: number,
+      minSpeed: number,
+      maxSpeed: number
+    ) => {
+      const shapes: Array<'rect' | 'streamer' | 'circle'> = ['rect', 'streamer', 'circle'];
+      for (let i = 0; i < count; i += 1) {
+        const angle = -Math.PI * 0.5 + (Math.random() - 0.5) * spread;
+        const speed = minSpeed + Math.random() * (maxSpeed - minSpeed);
+        confettiParticlesRef.current.push({
+          x: ox + (Math.random() - 0.5) * 38,
+          y: oy + (Math.random() - 0.5) * 16,
+          vx: Math.cos(angle) * speed,
+          vy: Math.sin(angle) * speed - 1.2,
+          size: 5.5 + Math.random() * 6.5,
+          shape: shapes[i % shapes.length],
+          color: CONFETTI_COLORS[Math.floor(Math.random() * CONFETTI_COLORS.length)],
+          rotation: Math.random() * Math.PI * 2,
+          vRot: (Math.random() - 0.5) * 0.22,
+          flip: Math.random() * Math.PI * 2,
+          vFlip: 0.08 + Math.random() * 0.14,
+          swayPhase: Math.random() * Math.PI * 2,
+          alpha: 1,
+        });
+      }
+    };
+
+    // Wave 1: abundant main fan burst from the showcase vitrine (150 particles)
+    confettiParticlesRef.current = [];
+    spawnBurst(150, width * 0.5, height * 0.72, Math.PI * 1.18, 3.6, 8.2);
+    let wave2Fired = false;
 
     cancelAnimationFrame(confettiRafRef.current);
     const ctx = canvas.getContext('2d');
@@ -263,32 +257,51 @@ export default function SphereCanvas({
     const started = performance.now();
     const step = (now: number) => {
       const elapsed = now - started;
+
+      // Wave 2: twin side celebratory bursts (~380ms later, 96 extra particles)
+      if (!wave2Fired && elapsed >= 380) {
+        wave2Fired = true;
+        spawnBurst(48, width * 0.22, height * 0.66, Math.PI * 0.85, 3.2, 7.0);
+        spawnBurst(48, width * 0.78, height * 0.66, Math.PI * 0.85, 3.2, 7.0);
+      }
+
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
       let alive = 0;
       for (let i = 0; i < confettiParticlesRef.current.length; i += 1) {
         const p = confettiParticlesRef.current[i];
-        p.vy += 0.14;
-        p.vx *= 0.985;
-        p.x += p.vx;
+        p.vy += 0.095; // gentler gravity so confetti drifts gracefully for ~6 seconds
+        p.vx *= 0.988;
+        p.x += p.vx + Math.sin(elapsed * 0.004 + p.swayPhase) * 0.45;
         p.y += p.vy;
         p.rotation += p.vRot;
-        if (elapsed > 2000) {
-          p.alpha = Math.max(0, 1 - (elapsed - 2000) / 1400);
+        p.flip += p.vFlip;
+
+        if (elapsed > 4200) {
+          p.alpha = Math.max(0, 1 - (elapsed - 4200) / 1800);
         }
-        if (p.alpha > 0.02 && p.y < canvas.height + 24) {
+        if (p.alpha > 0.02 && p.y < canvas.height + 28) {
           alive += 1;
           ctx.save();
           ctx.globalAlpha = p.alpha;
           ctx.translate(p.x, p.y);
           ctx.rotate(p.rotation);
+          ctx.scale(Math.max(0.18, Math.abs(Math.cos(p.flip))), 1);
           ctx.fillStyle = p.color;
-          ctx.fillRect(-p.size * 0.5, -p.size * 0.28, p.size, p.size * 0.56);
+          if (p.shape === 'circle') {
+            ctx.beginPath();
+            ctx.arc(0, 0, p.size * 0.42, 0, Math.PI * 2);
+            ctx.fill();
+          } else if (p.shape === 'streamer') {
+            ctx.fillRect(-p.size * 0.95, -p.size * 0.2, p.size * 1.9, p.size * 0.4);
+          } else {
+            ctx.fillRect(-p.size * 0.52, -p.size * 0.34, p.size * 1.04, p.size * 0.68);
+          }
           ctx.restore();
         }
       }
 
-      if (alive > 0 && elapsed < 3500) {
+      if (alive > 0 && elapsed < 6200) {
         confettiRafRef.current = requestAnimationFrame(step);
       } else {
         ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -567,143 +580,172 @@ export default function SphereCanvas({
       oppSpoke.position.set(0, -0.46, 0);
       crankWheelGroup.add(oppSpoke);
 
-      // --- Minimalist symmetrical stand frame ---
-      const standPostGeo = new THREE.CylinderGeometry(0.085, 0.12, 4.92, 16);
-      geometriesToDispose.push(standPostGeo);
+      // --- Realistic grounded stand frame (left axle bearing + bolted foot flanges + TSEYOR plaque) ---
+      const chromeMat = new THREE.MeshStandardMaterial({
+        color: 0xe2e8f0,
+        roughness: 0.16,
+        metalness: 0.92,
+      });
+      materialsToDispose.push(chromeMat);
 
+      const LEFT_POST_X = -SPHERE_RADIUS - 0.42;
+      const RIGHT_POST_X = CRANK_WHEEL_X;
+      const BASE_TOP_Y = -4.86;
+
+      const standPostGeo = new THREE.CylinderGeometry(0.088, 0.115, 4.92, 20);
+      const flangeGeo = new THREE.CylinderGeometry(0.24, 0.28, 0.1, 24);
+      const bearingGeo = new THREE.CylinderGeometry(0.22, 0.22, 0.28, 24);
+      const leftAxleGeo = new THREE.CylinderGeometry(0.085, 0.085, 0.56, 18);
+      const leftCapGeo = new THREE.CylinderGeometry(0.16, 0.18, 0.12, 20);
+      geometriesToDispose.push(standPostGeo, flangeGeo, bearingGeo, leftAxleGeo, leftCapGeo);
+
+      // Left upright post + bolted foot flange
       const leftPost = new THREE.Mesh(standPostGeo, darkMetalMat);
-      leftPost.position.set(-SPHERE_RADIUS - 0.38, -2.42, -0.05);
+      leftPost.position.set(LEFT_POST_X, -2.4, 0.04);
       scene.add(leftPost);
 
+      const leftFlange = new THREE.Mesh(flangeGeo, chromeMat);
+      leftFlange.position.set(LEFT_POST_X, BASE_TOP_Y + 0.04, 0.04);
+      scene.add(leftFlange);
+
+      // Left bearing housing + solid horizontal axle connecting left post straight into the blue sphere!
+      const leftBearingHousing = new THREE.Mesh(bearingGeo, darkMetalMat);
+      leftBearingHousing.rotation.x = Math.PI / 2;
+      leftBearingHousing.position.set(LEFT_POST_X, 0, 0.04);
+      scene.add(leftBearingHousing);
+
+      const leftAxle = new THREE.Mesh(leftAxleGeo, chromeMat);
+      leftAxle.rotation.z = Math.PI / 2;
+      leftAxle.position.set(-SPHERE_RADIUS - 0.18, 0, 0.04);
+      scene.add(leftAxle);
+
+      const leftHubCap = new THREE.Mesh(leftCapGeo, chromeMat);
+      leftHubCap.rotation.z = Math.PI / 2;
+      leftHubCap.position.set(-SPHERE_RADIUS + 0.02, 0, 0.04);
+      scene.add(leftHubCap);
+
+      // Right upright post + bolted foot flange
       const rightPost = new THREE.Mesh(standPostGeo, darkMetalMat);
-      rightPost.position.set(CRANK_WHEEL_X, -2.42, -0.05);
+      rightPost.position.set(RIGHT_POST_X, -2.4, 0.04);
       scene.add(rightPost);
 
-      const baseGeo = new THREE.BoxGeometry(CRANK_WHEEL_X + SPHERE_RADIUS + 1.05, 0.2, 1.85);
+      const rightFlange = new THREE.Mesh(flangeGeo, chromeMat);
+      rightFlange.position.set(RIGHT_POST_X, BASE_TOP_Y + 0.04, 0.04);
+      scene.add(rightFlange);
+
+      // Heavy pedestal baseplate spanning securely under posts, chute pillars, and vitrine
+      const baseWidth = RIGHT_POST_X - LEFT_POST_X + 0.96;
+      const baseCenterX = (RIGHT_POST_X + LEFT_POST_X) * 0.5;
+      const baseGeo = new THREE.BoxGeometry(baseWidth, 0.24, 2.05);
       geometriesToDispose.push(baseGeo);
       const baseMesh = new THREE.Mesh(baseGeo, darkMetalMat);
-      baseMesh.position.set((CRANK_WHEEL_X - SPHERE_RADIUS - 0.38) * 0.5, -4.96, 0.24);
+      baseMesh.position.set(baseCenterX, -4.98, 0.26);
       scene.add(baseMesh);
 
-      // --- Upgraded Symmetrical Outlet Funnel + Rounded U-Channel Acrylic Chute ---
-      const rampFloorMat = new THREE.MeshPhysicalMaterial({
-        color: 0x0ea5e9,
+      // Subtle chrome trim bar along the front edge of the baseplate
+      const trimGeo = new THREE.BoxGeometry(baseWidth + 0.04, 0.05, 0.06);
+      geometriesToDispose.push(trimGeo);
+      const trimBar = new THREE.Mesh(trimGeo, accentRingMat);
+      trimBar.position.set(baseCenterX, -4.87, 1.29);
+      scene.add(trimBar);
+
+      // Official Sello de TSEYOR medallion mounted on the front face of the pedestal base
+      const sealTex = new THREE.TextureLoader().load('/sello-tseyor.png');
+      sealTex.colorSpace = THREE.SRGBColorSpace;
+      const sealMat = new THREE.MeshBasicMaterial({ map: sealTex, transparent: true });
+      const sealGeo = new THREE.CircleGeometry(0.28, 32);
+      geometriesToDispose.push(sealGeo);
+      materialsToDispose.push(sealMat);
+      const sealMedallion = new THREE.Mesh(sealGeo, sealMat);
+      sealMedallion.position.set(1.85, -4.98, 1.3);
+      scene.add(sealMedallion);
+
+      // --- Realistic Curved Twin-Tube Chrome Lottery Chute Anchored to Baseplate ---
+      const funnelMat = new THREE.MeshPhysicalMaterial({
+        color: 0x3b7ddd,
         transparent: true,
-        opacity: 0.36,
-        roughness: 0.16,
-        metalness: 0.12,
+        opacity: 0.34,
+        roughness: 0.14,
+        metalness: 0.15,
         clearcoat: 0.85,
         depthWrite: false,
       });
-      const rampWallMat = new THREE.MeshPhysicalMaterial({
-        color: 0x7dd3fc,
-        transparent: true,
-        opacity: 0.24,
-        roughness: 0.14,
-        metalness: 0.18,
-        depthWrite: false,
-      });
-      const railMat = new THREE.MeshStandardMaterial({
-        color: 0xe0f2fe,
-        emissive: 0x0284c7,
-        emissiveIntensity: 0.35,
-        transparent: true,
-        opacity: 0.78,
-        roughness: 0.18,
-        metalness: 0.5,
-      });
-      materialsToDispose.push(rampFloorMat, rampWallMat, railMat);
+      materialsToDispose.push(funnelMat);
 
-      // Tapered outlet funnel under sphere bottom
-      const funnelGeo = new THREE.CylinderGeometry(0.46, 0.34, 0.38, 28, 1, true);
+      // Machined collar ring + tapered exit funnel at the bottom of the blue sphere
+      const collarGeo = new THREE.TorusGeometry(0.45, 0.055, 14, 32);
+      geometriesToDispose.push(collarGeo);
+      const collarMesh = new THREE.Mesh(collarGeo, chromeMat);
+      collarMesh.rotation.x = Math.PI / 2;
+      collarMesh.position.set(0, -SPHERE_RADIUS + 0.06, 0.14);
+      scene.add(collarMesh);
+
+      const funnelGeo = new THREE.CylinderGeometry(0.46, 0.32, 0.38, 28, 1, true);
       geometriesToDispose.push(funnelGeo);
-      const funnelMesh = new THREE.Mesh(funnelGeo, rampFloorMat);
+      const funnelMesh = new THREE.Mesh(funnelGeo, funnelMat);
       funnelMesh.position.set(0, -SPHERE_RADIUS - 0.12, 0.18);
       scene.add(funnelMesh);
 
-      const segOrientQuat = new THREE.Quaternion();
-      const segDirNorm = new THREE.Vector3();
-      const elbowGeo = new THREE.SphereGeometry(0.3, 22, 18);
-      geometriesToDispose.push(elbowGeo);
+      // Build two continuous parallel gleaming chrome tubes shifted below ball center (y - 0.22, z ± 0.14)
+      const curveSamples = RAIL_CURVE.getPoints(48);
+      const frontTubePts = curveSamples.map((p) => new THREE.Vector3(p.x, p.y - 0.22, p.z + 0.14));
+      const backTubePts = curveSamples.map((p) => new THREE.Vector3(p.x, p.y - 0.22, p.z - 0.14));
+      const frontTubeGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(frontTubePts), 96, 0.042, 12, false);
+      const backTubeGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(backTubePts), 96, 0.042, 12, false);
+      geometriesToDispose.push(frontTubeGeo, backTubeGeo);
+      scene.add(new THREE.Mesh(frontTubeGeo, chromeMat));
+      scene.add(new THREE.Mesh(backTubeGeo, chromeMat));
 
-      for (let i = 0; i < ZIGZAG_WAYPOINTS.length - 1; i += 1) {
-        const a = ZIGZAG_WAYPOINTS[i];
-        const b = ZIGZAG_WAYPOINTS[i + 1];
-        const mid = new THREE.Vector3().addVectors(a, b).multiplyScalar(0.5);
-        const segVec = new THREE.Vector3().subVectors(b, a);
-        const len = segVec.length();
-        segDirNorm.copy(segVec).divideScalar(len);
-        segOrientQuat.setFromUnitVectors(UP_VEC, segDirNorm);
-
-        // Chute bed
-        const bedGeo = new THREE.BoxGeometry(0.56, len + 0.12, 0.08);
-        geometriesToDispose.push(bedGeo);
-        const bedMesh = new THREE.Mesh(bedGeo, rampFloorMat);
-        bedMesh.position.copy(mid);
-        bedMesh.position.y -= 0.18;
-        bedMesh.quaternion.copy(segOrientQuat);
-        scene.add(bedMesh);
-
-        // Translucent left/right side walls
-        const sideWallGeo = new THREE.BoxGeometry(0.05, len + 0.12, 0.28);
-        geometriesToDispose.push(sideWallGeo);
-        const leftWall = new THREE.Mesh(sideWallGeo, rampWallMat);
-        leftWall.position.copy(mid);
-        leftWall.position.y -= 0.12;
-        leftWall.position.z += 0.11;
-        leftWall.quaternion.copy(segOrientQuat);
-        leftWall.translateX(-0.27);
-        scene.add(leftWall);
-
-        const rightWall = new THREE.Mesh(sideWallGeo, rampWallMat);
-        rightWall.position.copy(mid);
-        rightWall.position.y -= 0.12;
-        rightWall.position.z += 0.11;
-        rightWall.quaternion.copy(segOrientQuat);
-        rightWall.translateX(0.27);
-        scene.add(rightWall);
-
-        // Glowing front lip rail
-        const railGeo = new THREE.CylinderGeometry(0.024, 0.024, len + 0.08, 12);
-        geometriesToDispose.push(railGeo);
-        const rail = new THREE.Mesh(railGeo, railMat);
-        rail.position.copy(mid);
-        rail.position.y -= 0.1;
-        rail.position.z += 0.25;
-        rail.quaternion.copy(segOrientQuat);
-        scene.add(rail);
-
-        // Smooth rounded corner elbow housing connecting consecutive slopes cleanly
-        if (i >= 1 && i < ZIGZAG_WAYPOINTS.length - 1) {
-          const elbow = new THREE.Mesh(elbowGeo, rampWallMat);
-          elbow.scale.set(1.15, 0.9, 0.95);
-          elbow.position.copy(b);
-          elbow.position.y -= 0.14;
-          elbow.position.z += 0.06;
-          scene.add(elbow);
-        }
+      // Horizontal cross-ties connecting front & back chrome rails rigidly
+      const crossTieGeo = new THREE.CylinderGeometry(0.024, 0.024, 0.3, 10);
+      geometriesToDispose.push(crossTieGeo);
+      for (let i = 1; i <= 9; i += 1) {
+        const pt = RAIL_CURVE.getPointAt(i / 10);
+        const tie = new THREE.Mesh(crossTieGeo, darkMetalMat);
+        tie.rotation.x = Math.PI / 2;
+        tie.position.set(pt.x, pt.y - 0.24, pt.z);
+        scene.add(tie);
       }
 
-      // Showcase vitrine pedestal at bottom center
-      const cradleGeo = new THREE.CylinderGeometry(0.58, 0.68, 0.16, 36);
+      // 3 vertical brushed-steel support pillars anchoring the twin-tube rail squarely onto the baseplate!
+      const addRailPillar = (px: number, topY: number, pz: number) => {
+        const h = Math.max(0.2, topY - BASE_TOP_Y);
+        const pGeo = new THREE.CylinderGeometry(0.048, 0.058, h, 16);
+        const fGeo = new THREE.CylinderGeometry(0.14, 0.16, 0.07, 18);
+        geometriesToDispose.push(pGeo, fGeo);
+        const pillar = new THREE.Mesh(pGeo, chromeMat);
+        pillar.position.set(px, BASE_TOP_Y + h * 0.5, pz);
+        scene.add(pillar);
+        const foot = new THREE.Mesh(fGeo, darkMetalMat);
+        foot.position.set(px, BASE_TOP_Y + 0.03, pz);
+        scene.add(foot);
+      };
+
+      // Left bend support, right bend support, and center showcase column
+      addRailPillar(-1.42, -3.36, 0.34);
+      addRailPillar(1.36, -4.08, 0.44);
+      addRailPillar(0, -4.74, 0.54);
+
+      // Showcase vitrine pedestal solidly resting on baseplate
+      const cradleGeo = new THREE.CylinderGeometry(0.58, 0.68, 0.2, 36);
       geometriesToDispose.push(cradleGeo);
       const cradleMat = new THREE.MeshStandardMaterial({
-        color: 0x0ea5e9,
-        emissive: 0x0369a1,
-        emissiveIntensity: 0.48,
+        color: 0x153e90,
+        emissive: 0x153e90,
+        emissiveIntensity: 0.45,
         roughness: 0.2,
-        metalness: 0.55,
+        metalness: 0.58,
       });
       materialsToDispose.push(cradleMat);
       const cradleMesh = new THREE.Mesh(cradleGeo, cradleMat);
-      cradleMesh.position.set(0, -4.96, 0.54);
+      cradleMesh.position.set(0, -4.84, 0.54);
       scene.add(cradleMesh);
 
-      const glassRimGeo = new THREE.TorusGeometry(0.6, 0.03, 12, 40);
+      const glassRimGeo = new THREE.TorusGeometry(0.6, 0.032, 12, 40);
       geometriesToDispose.push(glassRimGeo);
-      const glassRimMesh = new THREE.Mesh(glassRimGeo, railMat);
+      const glassRimMesh = new THREE.Mesh(glassRimGeo, chromeMat);
       glassRimMesh.rotation.x = Math.PI / 2;
-      glassRimMesh.position.set(0, -4.86, 0.54);
+      glassRimMesh.position.set(0, -4.74, 0.54);
       scene.add(glassRimMesh);
 
       // --- Double-sided ceramic marbles ---
@@ -1245,6 +1287,7 @@ export default function SphereCanvas({
         renderer?.domElement.removeEventListener('pointercancel', onPointerUp);
         renderer?.domElement.removeEventListener('webglcontextlost', handleContextLost);
         textureCache.forEach((tex) => tex.dispose());
+        sealTex.dispose();
         geometriesToDispose.forEach((geo) => geo.dispose());
         materialsToDispose.forEach((mat) => mat.dispose());
         renderer?.dispose();

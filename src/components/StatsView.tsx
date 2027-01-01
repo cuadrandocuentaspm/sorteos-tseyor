@@ -130,17 +130,26 @@ export default function StatsView({ embed = false }: StatsViewProps) {
     <div className={`mx-auto w-full max-w-5xl ${embed ? 'px-2 py-2 sm:px-3' : 'px-4 py-5 sm:px-6 sm:py-7'}`}>
       {!embed && (
         <header className="mb-5 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <Link
-              href="/"
-              className="mb-1 inline-flex items-center gap-1 text-xs font-semibold text-sky-300 transition hover:text-sky-200"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              Volver al bombo en directo
-            </Link>
-            <h1 className="text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
-              Estadísticas y Auditoría χ²
-            </h1>
+          <div className="flex items-center gap-3">
+            <img
+              src="/sello-tseyor.png"
+              alt="Sello de TSEYOR"
+              width={44}
+              height={44}
+              className="h-11 w-11 shrink-0 rounded-full shadow-[0_0_16px_rgba(59,125,221,0.35)]"
+            />
+            <div>
+              <Link
+                href="/"
+                className="mb-1 inline-flex items-center gap-1 text-xs font-semibold text-sky-300 transition hover:text-sky-200"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Volver al bombo en directo
+              </Link>
+              <h1 className="text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
+                Estadísticas y Auditoría χ²
+              </h1>
+            </div>
           </div>
 
           <div className="flex items-center gap-2">
@@ -234,17 +243,26 @@ export default function StatsView({ embed = false }: StatsViewProps) {
         className="stats-capture-card rounded-3xl border border-sky-400/20 bg-[#071529] p-5 shadow-2xl sm:p-6"
       >
         <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-sky-300">
-              TSEYOR · Auditoría estadística ({selectedYear === 'all' ? 'Histórico' : selectedYear})
-            </p>
-            <h2 className="text-lg font-bold text-white">
-              {groupKey === 'withoutExclusion'
-                ? 'Sorteos sin exclusión de repetidos'
-                : 'Sorteos con exclusión de últimos ganadores'}
-              {' · '}
-              {viewMode === 'numbers' ? 'Frecuencia por número' : 'Vista agrupada por bloques'}
-            </h2>
+          <div className="flex items-center gap-3">
+            <img
+              src="/sello-tseyor.png"
+              alt="Sello de TSEYOR"
+              width={40}
+              height={40}
+              className="h-10 w-10 shrink-0 rounded-full"
+            />
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-sky-300">
+                TSEYOR · Auditoría estadística ({selectedYear === 'all' ? 'Histórico' : selectedYear})
+              </p>
+              <h2 className="text-lg font-bold text-white">
+                {groupKey === 'withoutExclusion'
+                  ? 'Sorteos sin exclusión de repetidos'
+                  : 'Sorteos con exclusión de últimos ganadores'}
+                {' · '}
+                {viewMode === 'numbers' ? 'Frecuencia por número' : 'Vista agrupada por bloques'}
+              </h2>
+            </div>
           </div>
           <span className="rounded-full border border-sky-400/30 bg-sky-500/15 px-3 py-1 text-xs font-semibold text-sky-200">
             n = {activeGroup?.sampleSize ?? 0} sorteos

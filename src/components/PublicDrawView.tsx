@@ -187,13 +187,22 @@ export default function PublicDrawView({ embed = false }: PublicDrawViewProps) {
     <div className={`mx-auto w-full max-w-4xl ${embed ? 'px-2 py-2 sm:px-3' : 'px-4 py-5 sm:px-6 sm:py-7'}`}>
       {!embed && (
         <header className="mb-5 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <p className="text-[11px] font-bold uppercase tracking-[0.22em] text-sky-300/90">
-              TSEYOR · EN DIRECTO
-            </p>
-            <h1 className="text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
-              Sorteos en Directo
-            </h1>
+          <div className="flex items-center gap-3">
+            <img
+              src="/sello-tseyor.png"
+              alt="Sello de TSEYOR"
+              width={44}
+              height={44}
+              className="h-11 w-11 shrink-0 rounded-full shadow-[0_0_16px_rgba(59,125,221,0.35)]"
+            />
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-[0.22em] text-sky-300/90">
+                TSEYOR · EN DIRECTO
+              </p>
+              <h1 className="text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
+                Sorteos en Directo
+              </h1>
+            </div>
           </div>
 
           <div className="flex items-center gap-2">
