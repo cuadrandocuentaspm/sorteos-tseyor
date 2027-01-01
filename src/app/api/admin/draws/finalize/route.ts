@@ -32,7 +32,7 @@ export async function POST(request: Request) {
 
   const { data: current } = await admin
     .from('draws')
-    .select('id, status, version, animation_start_ms, animation_duration_ms, winner_num')
+    .select('id, status, version, animation_start_ms, animation_duration_ms, winner_num, started_by')
     .eq('id', parsed.data.drawId)
     .is('deleted_at', null)
     .maybeSingle();
@@ -70,11 +70,15 @@ export async function POST(request: Request) {
 
   const nowIso = new Date().toISOString();
   // Atomic guard: WHERE id = $1 AND status = 'running' prevents overwriting a stopped draw
+  // Automatically close & archive upon completion so no manual "Cerrar sorteo" click is required.
   const { data: updated, error } = await admin
     .from('draws')
     .update({
-      status: 'completed',
+      status: 'closed',
       completed_at: nowIso,
+      closed_at: nowIso,
+      closed_by: current.started_by || session.actorName,
+      close_reason: null,
       version: (current.version ?? 1) + 1,
     })
     .eq('id', current.id)
@@ -90,6 +94,19 @@ export async function POST(request: Request) {
     );
   }
 
+  // Release moderator lease immediately so the drum is ready for the next draw
+  await admin
+    .from('moderator_leases')
+    .update({
+      holder_name: null,
+      holder_session_id: null,
+      draw_id: null,
+      expires_at: null,
+      updated_at: nowIso,
+    })
+    .eq('id', 1)
+    .eq('draw_id', current.id);
+
   await logAuditEvent({
     eventType: 'draw_finalized',
     actorName: session.actorName,
@@ -97,15 +114,17 @@ export async function POST(request: Request) {
     details: {
       winnerNum: updated.winner_num,
       completedAt: nowIso,
+      autoClosed: true,
+      reason: 'auto_complete',
     },
   });
 
   recordMetric('sorteo.draw_finalized', 1, { outcome: 'success' });
 
   await broadcastDrawEvent({
-    type: 'draw_completed',
+    type: 'draw_closed',
     drawId: updated.id,
-    status: 'completed',
+    status: 'closed',
     version: updated.version,
     winnerNum: updated.winner_num,
     ts: Date.now(),

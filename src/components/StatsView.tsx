@@ -32,11 +32,14 @@ interface StatsApiResponse {
 
 interface StatsViewProps {
   embed?: boolean;
+  yearOverride?: string;
+  refreshKey?: number;
 }
 
-export default function StatsView({ embed = false }: StatsViewProps) {
+export default function StatsView({ embed = false, yearOverride, refreshKey = 0 }: StatsViewProps) {
   const [data, setData] = useState<StatsApiResponse | null>(null);
   const [selectedYear, setSelectedYear] = useState<string>(String(new Date().getFullYear()));
+  const effectiveYear = yearOverride ?? selectedYear;
   const [groupKey, setGroupKey] = useState<'withoutExclusion' | 'withExclusion'>('withoutExclusion');
   const [viewMode, setViewMode] = useState<'numbers' | 'blocks'>('numbers');
   const [exportBusy, setExportBusy] = useState(false);
@@ -53,8 +56,8 @@ export default function StatsView({ embed = false }: StatsViewProps) {
   }, []);
 
   useEffect(() => {
-    void loadStats(selectedYear);
-  }, [loadStats, selectedYear]);
+    void loadStats(effectiveYear);
+  }, [loadStats, effectiveYear, refreshKey]);
 
   const activeGroup: GroupStatistics | null = data ? data.report[groupKey] : null;
   const chartData = activeGroup
@@ -111,13 +114,13 @@ export default function StatsView({ embed = false }: StatsViewProps) {
 
       const response = await fetch(dataUrl);
       const blob = await response.blob();
-      const fileName = `estadisticas-sorteos-tseyor-${selectedYear}.png`;
+      const fileName = `estadisticas-sorteos-tseyor-${effectiveYear}.png`;
       const file = new File([blob], fileName, { type: 'image/png' });
 
       if (navigator.canShare && navigator.canShare({ files: [file] }) && navigator.share) {
         await navigator.share({
           title: 'Estadísticas de Sorteos — TSEYOR',
-          text: `Auditoría estadística χ² (${selectedYear === 'all' ? 'Todos los años' : selectedYear})`,
+          text: `Estadísticas de sorteos (${effectiveYear === 'all' ? 'Todos los años' : effectiveYear})`,
           files: [file],
         });
         setShareNote('Gráfica compartida');
@@ -264,7 +267,7 @@ export default function StatsView({ embed = false }: StatsViewProps) {
             />
             <div>
               <p className="text-[11px] font-bold uppercase tracking-[0.2em] text-sky-300">
-                TSEYOR · Estadísticas ({selectedYear === 'all' ? 'Histórico' : selectedYear})
+                TSEYOR · Estadísticas ({effectiveYear === 'all' ? 'Histórico' : effectiveYear})
               </p>
               <h2 className="text-lg font-bold text-white">
                 {groupKey === 'withoutExclusion'

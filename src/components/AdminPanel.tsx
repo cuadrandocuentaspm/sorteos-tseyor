@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  BarChart3,
   CheckCircle2,
   ClipboardList,
   Download,
@@ -20,6 +21,7 @@ import DrawSelector from './DrawSelector';
 import ExcludedTray from './ExcludedTray';
 import ModeratorBar, { type ConnectedModerator } from './ModeratorBar';
 import SphereCanvas, { type RemoteCrankState } from './SphereCanvas';
+import StatsView from './StatsView';
 import ThemeToggle from './ThemeToggle';
 import { getSupabaseBrowser } from '@/lib/supabase-browser';
 import { formatDateTimeEs, getClientTimezone } from '@/lib/time';
@@ -94,8 +96,9 @@ export default function AdminPanel() {
   const [serverTimeOffsetMs, setServerTimeOffsetMs] = useState(0);
   const [moderators, setModerators] = useState<ConnectedModerator[]>([]);
   const [remoteCrank, setRemoteCrank] = useState<RemoteCrankState | null>(null);
-  const [activeTab, setActiveTab] = useState<'history' | 'audit'>('history');
+  const [activeTab, setActiveTab] = useState<'history' | 'audit' | 'stats'>('history');
   const [auditFilter, setAuditFilter] = useState<'draws' | 'all'>('draws');
+  const tabsSectionRef = useRef<HTMLElement | null>(null);
   const [clientTz, setClientTz] = useState<string>('Europe/Madrid');
 
   useEffect(() => {
@@ -104,12 +107,11 @@ export default function AdminPanel() {
 
   // New draw form (no-repeat OFF by default, manual mode by default)
   const [title, setTitle] = useState('');
-  const [minNum, setMinNum] = useState(1);
-  const [maxNum, setMaxNum] = useState(40);
+  const [minNum, setMinNum] = useState('1');
+  const [maxNum, setMaxNum] = useState('40');
   const [noRepeatEnabled, setNoRepeatEnabled] = useState(false);
-  const [noRepeatWindow, setNoRepeatWindow] = useState(3);
+  const [noRepeatWindow, setNoRepeatWindow] = useState('3');
   const [spinMode, setSpinMode] = useState<SpinMode>('manual');
-  const [bafflesEnabled, setBafflesEnabled] = useState(true);
 
   const [actionMessage, setActionMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [actionBusy, setActionBusy] = useState(false);
@@ -350,6 +352,21 @@ export default function AdminPanel() {
   const handleStartNewDraw = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!session?.actorName) return;
+    if (minNum === '' || maxNum === '') {
+      flash('err', 'Indica los números Desde y Hasta.');
+      return;
+    }
+    const parsedMin = Number.parseInt(minNum, 10);
+    const parsedMax = Number.parseInt(maxNum, 10);
+    if (!Number.isFinite(parsedMin) || !Number.isFinite(parsedMax) || parsedMax <= parsedMin) {
+      flash('err', 'El número Hasta debe ser mayor que Desde.');
+      return;
+    }
+    const parsedWindow = noRepeatWindow === '' ? 0 : Number.parseInt(noRepeatWindow, 10);
+    if (noRepeatEnabled && (!Number.isFinite(parsedWindow) || parsedWindow < 1)) {
+      flash('err', 'Indica una ventana de últimos ganadores válida (mínimo 1).');
+      return;
+    }
     setActionBusy(true);
     try {
       const res = await fetch('/api/admin/draws/start', {
@@ -357,12 +374,12 @@ export default function AdminPanel() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           title: title.trim() || null,
-          minNum: Number(minNum),
-          maxNum: Number(maxNum),
+          minNum: parsedMin,
+          maxNum: parsedMax,
           noRepeatEnabled,
-          noRepeatWindow: Number(noRepeatWindow),
+          noRepeatWindow: noRepeatEnabled ? parsedWindow : 3,
           spinMode,
-          bafflesEnabled,
+          bafflesEnabled: true,
           actorName: session.actorName,
           clientTimezone: getClientTimezone(),
         }),
@@ -414,6 +431,21 @@ export default function AdminPanel() {
   };
 
   const handleSaveDraft = async () => {
+    if (minNum === '' || maxNum === '') {
+      flash('err', 'Indica los números Desde y Hasta.');
+      return;
+    }
+    const parsedMin = Number.parseInt(minNum, 10);
+    const parsedMax = Number.parseInt(maxNum, 10);
+    if (!Number.isFinite(parsedMin) || !Number.isFinite(parsedMax) || parsedMax <= parsedMin) {
+      flash('err', 'El número Hasta debe ser mayor que Desde.');
+      return;
+    }
+    const parsedWindow = noRepeatWindow === '' ? 0 : Number.parseInt(noRepeatWindow, 10);
+    if (noRepeatEnabled && (!Number.isFinite(parsedWindow) || parsedWindow < 1)) {
+      flash('err', 'Indica una ventana de últimos ganadores válida (mínimo 1).');
+      return;
+    }
     setActionBusy(true);
     try {
       const res = await fetch('/api/admin/draws/create', {
@@ -421,12 +453,12 @@ export default function AdminPanel() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           title: title.trim() || null,
-          minNum: Number(minNum),
-          maxNum: Number(maxNum),
+          minNum: parsedMin,
+          maxNum: parsedMax,
           noRepeatEnabled,
-          noRepeatWindow: Number(noRepeatWindow),
+          noRepeatWindow: noRepeatEnabled ? parsedWindow : 3,
           spinMode,
-          bafflesEnabled,
+          bafflesEnabled: true,
           clientTimezone: getClientTimezone(),
         }),
       });
@@ -473,6 +505,7 @@ export default function AdminPanel() {
       body: JSON.stringify({ drawId: running.id }),
     });
     if (res.ok) {
+      setSelectedDrawId(running.id);
       await fetchAdminData(selectedYear, true);
     }
   }, [payload?.runningDraw, selectedYear, fetchAdminData]);
@@ -678,6 +711,17 @@ export default function AdminPanel() {
           </div>
         </div>
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('stats');
+              tabsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-sky-400/35 bg-sky-500/15 px-3 py-2 text-xs font-semibold text-sky-100 transition hover:bg-sky-500/25"
+          >
+            <BarChart3 className="h-3.5 w-3.5 text-sky-300" />
+            Estadísticas
+          </button>
           <ThemeToggle />
           <button
             type="button"
@@ -736,12 +780,19 @@ export default function AdminPanel() {
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         <div className="space-y-4 lg:col-span-7">
           <SphereCanvas
-            minNum={activeDrumDraw?.min_num ?? minNum}
-            maxNum={activeDrumDraw?.max_num ?? maxNum}
+            minNum={activeDrumDraw?.min_num ?? (minNum === '' ? 1 : Number.parseInt(minNum, 10))}
+            maxNum={
+              activeDrumDraw?.max_num ??
+              (() => {
+                const pMin = minNum === '' ? 1 : Number.parseInt(minNum, 10);
+                const pMax = maxNum === '' ? 40 : Number.parseInt(maxNum, 10);
+                return pMax > pMin ? pMax : pMin + 1;
+              })()
+            }
             excludedNumbers={activeDrumDraw?.excluded_numbers ?? []}
             status={activeDrumDraw?.status ?? 'idle'}
             spinMode={activeDrumDraw?.spin_mode ?? spinMode}
-            bafflesEnabled={activeDrumDraw?.baffles_enabled ?? bafflesEnabled}
+            bafflesEnabled={true}
             winnerNum={activeDrumDraw?.winner_num ?? null}
             animationStartMs={activeDrumDraw?.animation_start_ms ?? null}
             animationDurationMs={activeDrumDraw?.animation_duration_ms ?? 6000}
@@ -788,7 +839,7 @@ export default function AdminPanel() {
                   className="inline-flex items-center gap-1.5 rounded-xl border border-rose-400/50 bg-rose-600/85 px-3.5 py-2.5 text-sm font-semibold text-white transition hover:bg-rose-500"
                 >
                   <Square className="h-4 w-4 fill-current" />
-                  Parar
+                  Cancelar sorteo
                 </button>
               </div>
             </div>
@@ -849,22 +900,24 @@ export default function AdminPanel() {
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-300">Desde</label>
                   <input
-                    type="number"
-                    min={0}
-                    max={9998}
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
                     value={minNum}
-                    onChange={(e) => setMinNum(Number(e.target.value))}
+                    onChange={(e) => setMinNum(e.target.value.replace(/\D/g, ''))}
+                    placeholder="1"
                     className="w-full rounded-xl border border-white/10 bg-slate-950/75 px-3 py-2 text-sm text-white outline-none focus:border-sky-400"
                   />
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-semibold text-slate-300">Hasta</label>
                   <input
-                    type="number"
-                    min={1}
-                    max={9999}
+                    type="text"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
                     value={maxNum}
-                    onChange={(e) => setMaxNum(Number(e.target.value))}
+                    onChange={(e) => setMaxNum(e.target.value.replace(/\D/g, ''))}
+                    placeholder="40"
                     className="w-full rounded-xl border border-white/10 bg-slate-950/75 px-3 py-2 text-sm text-white outline-none focus:border-sky-400"
                   />
                 </div>
@@ -918,29 +971,17 @@ export default function AdminPanel() {
                   <div className="mt-2.5 flex items-center gap-2">
                     <span className="text-xs text-slate-400">Ventana de últimos ganadores:</span>
                     <input
-                      type="number"
-                      min={1}
-                      max={50}
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
                       value={noRepeatWindow}
-                      onChange={(e) => setNoRepeatWindow(Number(e.target.value))}
+                      onChange={(e) => setNoRepeatWindow(e.target.value.replace(/\D/g, ''))}
+                      placeholder="3"
                       className="w-20 rounded-lg border border-white/10 bg-slate-900 px-2 py-1 text-xs text-white"
                     />
                   </div>
                 )}
               </div>
-
-              {/* Baffles toggle */}
-              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-white/10 bg-slate-950/55 px-3.5 py-2.5">
-                <span className="text-xs font-semibold text-slate-200">
-                  Deflectores interiores del bombo
-                </span>
-                <input
-                  type="checkbox"
-                  checked={bafflesEnabled}
-                  onChange={(e) => setBafflesEnabled(e.target.checked)}
-                  className="h-4 w-4 accent-sky-400"
-                />
-              </label>
 
               <div className="flex flex-col gap-2 pt-1 sm:flex-row">
                 <button
@@ -991,8 +1032,11 @@ export default function AdminPanel() {
         </div>
       </div>
 
-      {/* Tabs: History & Audit Log */}
-      <section className="mt-6 rounded-3xl border border-white/10 bg-slate-900/60 p-4 backdrop-blur-md sm:p-5">
+      {/* Tabs: History, Audit Log & Stats */}
+      <section
+        ref={tabsSectionRef}
+        className="mt-6 rounded-3xl border border-white/10 bg-slate-900/60 p-4 backdrop-blur-md sm:p-5"
+      >
         <div className="mb-4 flex flex-wrap items-center gap-2 border-b border-white/10 pb-3">
           <button
             type="button"
@@ -1018,9 +1062,27 @@ export default function AdminPanel() {
             <ClipboardList className="h-4 w-4" />
             Auditoría ({payload?.auditLogs.length ?? 0})
           </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('stats')}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
+              activeTab === 'stats'
+                ? 'bg-sky-500/25 text-sky-100 border border-sky-400/40'
+                : 'text-slate-400 hover:bg-white/5 hover:text-slate-200'
+            }`}
+          >
+            <BarChart3 className="h-4 w-4" />
+            Estadísticas
+          </button>
         </div>
 
-        {activeTab === 'history' ? (
+        {activeTab === 'stats' ? (
+          <StatsView
+            embed
+            yearOverride={String(selectedYear)}
+            refreshKey={payload?.draws.length ?? 0}
+          />
+        ) : activeTab === 'history' ? (
           <div className="overflow-x-auto">
             <table className="w-full min-w-[680px] text-left text-xs">
               <thead>
@@ -1243,12 +1305,14 @@ export default function AdminPanel() {
                         ? details.reason.trim()
                         : null;
                     const reason =
-                      reasonRaw === 'auto_timeout'
+                      reasonRaw === 'auto_complete'
+                        ? 'Cierre automático al finalizar'
+                        : reasonRaw === 'auto_timeout'
                         ? 'Tiempo de inactividad agotado'
                         : reasonRaw === 'manual'
                         ? 'Cierre manual'
                         : reasonRaw === 'stopped'
-                        ? 'Sorteo detenido'
+                        ? 'Sorteo cancelado'
                         : reasonRaw;
 
                     const configParts: string[] = [];
@@ -1324,7 +1388,7 @@ export default function AdminPanel() {
                 />
                 <h3 className="text-base font-bold text-white">
                   {modal.kind === 'stop'
-                    ? 'Parar el sorteo en directo'
+                    ? 'Cancelar el sorteo en directo'
                     : 'Eliminar sorteo (borrado lógico)'}
                 </h3>
               </div>
@@ -1341,7 +1405,7 @@ export default function AdminPanel() {
               <div className="space-y-4">
                 <p className="text-sm text-slate-300">
                   {modal.kind === 'stop'
-                    ? '¿Confirmas que deseas detener este sorteo en directo? No se registrará ningún ganador válido y se liberará el bombo para todos los moderadores.'
+                    ? 'Este botón cancela el sorteo en curso (tuyo o de otro moderador), NO solo el giro del bombo. ¿Confirmas que deseas cancelarlo sin registrar ganador válido y liberar el bombo para todos?'
                     : '¿Confirmas que deseas archivar este sorteo? No se realiza DELETE físico: quedará marcado como eliminado y se guardará una copia completa en auditoría.'}
                 </p>
                 <div className="flex justify-end gap-2">
@@ -1407,7 +1471,7 @@ export default function AdminPanel() {
                     onClick={() => setModal(null)}
                     className="rounded-xl border border-white/15 px-4 py-2 text-xs font-semibold text-slate-200 hover:bg-white/5"
                   >
-                    Cancelar
+                    Volver
                   </button>
                   <button
                     type="button"
@@ -1415,7 +1479,11 @@ export default function AdminPanel() {
                     onClick={() => void submitModalAction()}
                     className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white hover:bg-rose-500 disabled:opacity-50"
                   >
-                    {actionBusy ? 'Procesando…' : 'Confirmar acción'}
+                    {actionBusy
+                      ? 'Procesando…'
+                      : modal.kind === 'stop'
+                      ? 'Sí, cancelar sorteo'
+                      : 'Confirmar eliminación'}
                   </button>
                 </div>
               </div>

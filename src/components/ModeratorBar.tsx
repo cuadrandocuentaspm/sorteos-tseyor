@@ -95,7 +95,7 @@ export default function ModeratorBar({
               className="inline-flex items-center gap-1.5 rounded-xl border border-rose-400/50 bg-rose-600/85 px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:bg-rose-500"
             >
               <Square className="h-3.5 w-3.5 fill-current" />
-              Parar el sorteo
+              Cancelar sorteo
             </button>
           </div>
         </div>
