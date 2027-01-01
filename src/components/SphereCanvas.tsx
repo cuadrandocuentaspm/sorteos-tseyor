@@ -59,13 +59,15 @@ const SPHERE_RADIUS = 2.25;
 const CRANK_WHEEL_X = SPHERE_RADIUS + 1.18;
 const CRANK_WHEEL_Y = 0;
 const CRANK_WHEEL_Z = 0.22;
-const GRAVITY = -36.0;
+const GRAVITY = -72.0;
 const BAFFLE_COUNT = 4;
 const AUTO_TOTAL_TURNS_RAD = 7.5 * Math.PI * 2; // 7.5 full turns before extracting the ball
+const RAIL_HALF_GAP = 0.13;
 // Authentic TSEYOR palette + subtle celebratory gold
 const CONFETTI_COLORS = ['#153E90', '#3B7DDD', '#9AB9E6', '#FFFFFF', '#60A5FA', '#FBBF24'];
 
 // Pre-allocated reusable math buffers (no per-frame GC churn & zero sub-scaled calls)
+const WORLD_UP = new THREE.Vector3(0, 1, 0);
 const TMP_DIFF = new THREE.Vector3();
 const TMP_NORMAL = new THREE.Vector3();
 const TMP_REL_VEL = new THREE.Vector3();
@@ -83,51 +85,138 @@ const TMP_BAFFLE_LOCAL = new THREE.Vector3();
 const TMP_BAFFLE_VEL = new THREE.Vector3();
 const TMP_PROJ_CENTER = new THREE.Vector3();
 const TMP_CRANK_PROJ = new THREE.Vector3();
-const TMP_RAMP_PREV = new THREE.Vector3();
 const TMP_RAMP_POS = new THREE.Vector3();
 const TMP_RAMP_DIR = new THREE.Vector3();
 const WINNER_SCALE_VEC = new THREE.Vector3(2.35, 2.35, 2.35);
 const HERO_POS = new THREE.Vector3(0.45, -0.75, 4.35);
 const TMP_LEVITATE_POS = new THREE.Vector3();
 
-// Smooth continuous spline centerline for the realistic twin-tube chrome lottery rail
-const ZIGZAG_WAYPOINTS = [
-  new THREE.Vector3(0, -SPHERE_RADIUS + 0.02, 0.14),
-  new THREE.Vector3(0, -2.56, 0.22),
-  new THREE.Vector3(-1.42, -3.14, 0.34),
-  new THREE.Vector3(1.36, -3.86, 0.44),
-  new THREE.Vector3(0, -4.6, 0.54),
+// Strictly descending 12-point 3D sweeping S-chute with rounded forward-curving U-bends
+const CHUTE_WAYPOINTS = [
+  new THREE.Vector3(0, -2.26, 0.14),
+  new THREE.Vector3(0, -2.62, 0.14),
+  new THREE.Vector3(-0.68, -2.90, 0.16),
+  new THREE.Vector3(-1.38, -3.14, 0.18),
+  new THREE.Vector3(-1.58, -3.28, 0.34),
+  new THREE.Vector3(-1.26, -3.44, 0.48),
+  new THREE.Vector3(0, -3.72, 0.50),
+  new THREE.Vector3(1.22, -3.96, 0.52),
+  new THREE.Vector3(1.44, -4.12, 0.66),
+  new THREE.Vector3(1.12, -4.28, 0.76),
+  new THREE.Vector3(0.38, -4.50, 0.76),
+  new THREE.Vector3(0, -4.56, 0.76),
 ];
 
-const RAIL_CURVE = new THREE.CatmullRomCurve3(ZIGZAG_WAYPOINTS, false, 'catmullrom', 0.35);
+const CHUTE_END_POS = CHUTE_WAYPOINTS[CHUTE_WAYPOINTS.length - 1];
+const RAIL_CURVE = new THREE.CatmullRomCurve3(CHUTE_WAYPOINTS, false, 'centripetal', 0.5);
 
-// Piecewise physical speed profile along the twin-tube rail:
-// brisk funnel drop -> gravity acceleration down slope 1 -> corner brake left ->
-// gravity acceleration down slope 2 -> corner brake right -> smooth cradle deceleration.
-function mapChuteProgress(rawT: number): number {
-  const t = Math.max(0, Math.min(1, rawT));
-  const segs: Array<[number, number, number, number, number]> = [
-    // [t0, t1, u0, u1, power]  power > 1 accelerates (gravity), power < 1 brakes (turn/stop)
-    [0.0, 0.14, 0.0, 0.14, 1.45],   // funnel drop
-    [0.14, 0.42, 0.14, 0.43, 1.32], // slope 1 gravity acceleration
-    [0.42, 0.50, 0.43, 0.50, 0.68], // left elbow turn braking
-    [0.50, 0.76, 0.50, 0.79, 1.36], // long slope 2 gravity acceleration
-    [0.76, 0.84, 0.79, 0.86, 0.66], // right elbow turn braking
-    [0.84, 1.0, 0.86, 1.0, 0.52],   // smooth deceleration to natural rest in cradle
-  ];
-  for (let i = 0; i < segs.length; i += 1) {
-    const [t0, t1, u0, u1, pow] = segs[i];
-    if (t <= t1 || i === segs.length - 1) {
-      const local = Math.max(0, Math.min(1, (t - t0) / Math.max(0.0001, t1 - t0)));
-      return u0 + Math.pow(local, pow) * (u1 - u0);
-    }
+function getRailFrame(
+  uRaw: number,
+  outPos: THREE.Vector3,
+  outTan: THREE.Vector3,
+  outSide: THREE.Vector3,
+  outNorm: THREE.Vector3
+): void {
+  const u = Math.max(0, Math.min(1, uRaw));
+  RAIL_CURVE.getPointAt(u, outPos);
+  RAIL_CURVE.getTangentAt(u, outTan);
+  outSide.crossVectors(outTan, WORLD_UP);
+  if (outSide.lengthSq() < 1e-4) {
+    outSide.set(0, 0, -1);
+  } else {
+    outSide.normalize();
   }
-  return 1;
+  outNorm.crossVectors(outSide, outTan).normalize();
+  if (outNorm.y < 0) {
+    outNorm.negate();
+  }
 }
 
-function sampleZigzagPath(t: number, out: THREE.Vector3): void {
-  const u = mapChuteProgress(t);
-  RAIL_CURVE.getPointAt(Math.max(0, Math.min(1, u)), out);
+interface ChuteSample {
+  t: number;
+  u: number;
+  s: number;
+}
+
+interface ChuteSimulation {
+  samples: ChuteSample[];
+  durationSec: number;
+  rEff: number;
+}
+
+// Pre-integrated Newtonian rolling-sphere ODE along the 3D S-chute arc length
+function buildChuteSimulation(marbleRadius: number): ChuteSimulation {
+  const L = RAIL_CURVE.getLength();
+  const rEff = Math.sqrt(Math.max(0.01, marbleRadius * marbleRadius - RAIL_HALF_GAP * RAIL_HALF_GAP));
+  const inertiaFactor = 1 / (1 + 0.4 * ((marbleRadius * marbleRadius) / (rEff * rEff)));
+  const gMag = Math.abs(GRAVITY);
+  const simDt = 0.005;
+
+  const tanPrev = new THREE.Vector3();
+  const tanNext = new THREE.Vector3();
+  const samples: ChuteSample[] = [{ t: 0, u: 0, s: 0 }];
+
+  let s = 0;
+  let v = 0.65;
+  let t = 0;
+
+  for (let step = 0; step < 1200; step += 1) {
+    const u = Math.max(0, Math.min(1, s / L));
+    const tan = RAIL_CURVE.getTangentAt(u);
+    RAIL_CURVE.getTangentAt(Math.max(0, u - 0.015), tanPrev);
+    RAIL_CURVE.getTangentAt(Math.min(1, u + 0.015), tanNext);
+    const kappa = tanNext.distanceTo(tanPrev) / (0.03 * L);
+
+    const aGrav = inertiaFactor * gMag * -tan.y;
+    const horiz = Math.sqrt(Math.max(0, 1 - tan.y * tan.y));
+    const aRoll = -0.045 * gMag * horiz * (v >= 0 ? 1 : -1);
+    const aTurn = -0.38 * kappa * v * Math.abs(v);
+
+    v += (aGrav + aRoll + aTurn) * simDt;
+    s += v * simDt;
+    t += simDt;
+
+    if (s >= L) {
+      if (Math.abs(v) > 0.45) {
+        s = L;
+        v = -v * 0.22;
+        samples.push({ t, u: 1, s: L });
+      } else {
+        samples.push({ t, u: 1, s: L });
+        break;
+      }
+    } else if (s < 0) {
+      s = 0;
+      v = Math.max(0.2, Math.abs(v) * 0.2);
+      samples.push({ t, u: 0, s: 0 });
+    } else {
+      samples.push({ t, u: s / L, s });
+    }
+  }
+
+  return { samples, durationSec: Math.max(0.05, t), rEff };
+}
+
+function sampleChuteSim(sim: ChuteSimulation, simT: number): { u: number; s: number } {
+  const { samples } = sim;
+  if (simT <= 0) return { u: samples[0].u, s: samples[0].s };
+  const last = samples[samples.length - 1];
+  if (simT >= last.t) return { u: last.u, s: last.s };
+
+  let lo = 0;
+  let hi = samples.length - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (samples[mid].t <= simT) lo = mid;
+    else hi = mid;
+  }
+  const a = samples[lo];
+  const b = samples[hi];
+  const alpha = Math.max(0, Math.min(1, (simT - a.t) / Math.max(1e-6, b.t - a.t)));
+  return {
+    u: a.u + (b.u - a.u) * alpha,
+    s: a.s + (b.s - a.s) * alpha,
+  };
 }
 
 function createMarbleTexture(num: number): THREE.CanvasTexture {
@@ -664,17 +753,17 @@ export default function SphereCanvas({
       // Heavy pedestal baseplate spanning securely under posts, chute pillars, and vitrine
       const baseWidth = RIGHT_POST_X - LEFT_POST_X + 0.96;
       const baseCenterX = (RIGHT_POST_X + LEFT_POST_X) * 0.5;
-      const baseGeo = new THREE.BoxGeometry(baseWidth, 0.24, 2.05);
+      const baseGeo = new THREE.BoxGeometry(baseWidth, 0.24, 2.3);
       geometriesToDispose.push(baseGeo);
       const baseMesh = new THREE.Mesh(baseGeo, darkMetalMat);
-      baseMesh.position.set(baseCenterX, -4.98, 0.26);
+      baseMesh.position.set(baseCenterX, -4.98, 0.35);
       scene.add(baseMesh);
 
       // Subtle chrome trim bar along the front edge of the baseplate
       const trimGeo = new THREE.BoxGeometry(baseWidth + 0.04, 0.05, 0.06);
       geometriesToDispose.push(trimGeo);
       const trimBar = new THREE.Mesh(trimGeo, accentRingMat);
-      trimBar.position.set(baseCenterX, -4.87, 1.29);
+      trimBar.position.set(baseCenterX, -4.87, 1.51);
       scene.add(trimBar);
 
       // Official Sello de TSEYOR watermark centered gracefully behind the translucent glass drum
@@ -694,7 +783,13 @@ export default function SphereCanvas({
       sealBackdrop.renderOrder = -1;
       scene.add(sealBackdrop);
 
-      // --- Realistic Curved Twin-Tube Chrome Lottery Chute Anchored to Baseplate ---
+      // --- Double-sided ceramic marbles dimensions (computed first so rails fit tangentially) ---
+      const count = numbers.length;
+      const marbleRadius = Math.max(0.165, Math.min(0.32, 1.02 / Math.cbrt(Math.max(count, 8))));
+      const chuteSim = buildChuteSimulation(marbleRadius);
+      const railDrop = chuteSim.rEff + 0.036;
+
+      // --- Realistic Curved 3D S-Chute with Banked Outer Guardrails Anchored to Baseplate ---
       const funnelMat = new THREE.MeshPhysicalMaterial({
         color: 0x3b7ddd,
         transparent: true,
@@ -717,27 +812,87 @@ export default function SphereCanvas({
       const funnelGeo = new THREE.CylinderGeometry(0.46, 0.32, 0.38, 28, 1, true);
       geometriesToDispose.push(funnelGeo);
       const funnelMesh = new THREE.Mesh(funnelGeo, funnelMat);
-      funnelMesh.position.set(0, -SPHERE_RADIUS - 0.12, 0.18);
+      funnelMesh.position.set(0, -SPHERE_RADIUS - 0.12, 0.14);
       scene.add(funnelMesh);
 
-      // Build two continuous parallel gleaming chrome tubes shifted below ball center (y - 0.22, z ± 0.14)
-      const curveSamples = RAIL_CURVE.getPoints(48);
-      const frontTubePts = curveSamples.map((p) => new THREE.Vector3(p.x, p.y - 0.22, p.z + 0.14));
-      const backTubePts = curveSamples.map((p) => new THREE.Vector3(p.x, p.y - 0.22, p.z - 0.14));
-      const frontTubeGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(frontTubePts), 96, 0.042, 12, false);
-      const backTubeGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(backTubePts), 96, 0.042, 12, false);
-      geometriesToDispose.push(frontTubeGeo, backTubeGeo);
-      scene.add(new THREE.Mesh(frontTubeGeo, chromeMat));
-      scene.add(new THREE.Mesh(backTubeGeo, chromeMat));
+      // Build tangent-perpendicular twin chrome tubes from u=0.05 (under funnel) to u=1.0
+      const railSamples = 72;
+      const railAPts: THREE.Vector3[] = [];
+      const railBPts: THREE.Vector3[] = [];
+      const fPos = new THREE.Vector3();
+      const fTan = new THREE.Vector3();
+      const fSide = new THREE.Vector3();
+      const fNorm = new THREE.Vector3();
 
-      // Horizontal cross-ties connecting front & back chrome rails rigidly
-      const crossTieGeo = new THREE.CylinderGeometry(0.024, 0.024, 0.3, 10);
+      for (let i = 0; i <= railSamples; i += 1) {
+        const u = 0.05 + (i / railSamples) * 0.95;
+        getRailFrame(u, fPos, fTan, fSide, fNorm);
+        railAPts.push(
+          fPos.clone().addScaledVector(fNorm, -railDrop).addScaledVector(fSide, RAIL_HALF_GAP)
+        );
+        railBPts.push(
+          fPos.clone().addScaledVector(fNorm, -railDrop).addScaledVector(fSide, -RAIL_HALF_GAP)
+        );
+      }
+
+      const railAGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(railAPts), 96, 0.036, 12, false);
+      const railBGeo = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(railBPts), 96, 0.036, 12, false);
+      geometriesToDispose.push(railAGeo, railBGeo);
+      scene.add(new THREE.Mesh(railAGeo, chromeMat));
+      scene.add(new THREE.Mesh(railBGeo, chromeMat));
+
+      // Raised curved outer banking guardrails on both U-bends
+      const leftGuardPts: THREE.Vector3[] = [];
+      for (let i = 0; i <= 24; i += 1) {
+        const u = 0.2 + (i / 24) * 0.24;
+        getRailFrame(u, fPos, fTan, fSide, fNorm);
+        leftGuardPts.push(
+          fPos
+            .clone()
+            .addScaledVector(fSide, marbleRadius + 0.05)
+            .addScaledVector(fNorm, 0.02)
+        );
+      }
+      const leftGuardGeo = new THREE.TubeGeometry(
+        new THREE.CatmullRomCurve3(leftGuardPts),
+        48,
+        0.028,
+        10,
+        false
+      );
+      geometriesToDispose.push(leftGuardGeo);
+      scene.add(new THREE.Mesh(leftGuardGeo, chromeMat));
+
+      const rightGuardPts: THREE.Vector3[] = [];
+      for (let i = 0; i <= 24; i += 1) {
+        const u = 0.62 + (i / 24) * 0.24;
+        getRailFrame(u, fPos, fTan, fSide, fNorm);
+        rightGuardPts.push(
+          fPos
+            .clone()
+            .addScaledVector(fSide, -(marbleRadius + 0.05))
+            .addScaledVector(fNorm, 0.02)
+        );
+      }
+      const rightGuardGeo = new THREE.TubeGeometry(
+        new THREE.CatmullRomCurve3(rightGuardPts),
+        48,
+        0.028,
+        10,
+        false
+      );
+      geometriesToDispose.push(rightGuardGeo);
+      scene.add(new THREE.Mesh(rightGuardGeo, chromeMat));
+
+      // 11 horizontal cross-ties aligned strictly along the rail's local side vector
+      const crossTieGeo = new THREE.CylinderGeometry(0.022, 0.022, RAIL_HALF_GAP * 2 + 0.03, 10);
       geometriesToDispose.push(crossTieGeo);
-      for (let i = 1; i <= 9; i += 1) {
-        const pt = RAIL_CURVE.getPointAt(i / 10);
+      for (let i = 1; i <= 11; i += 1) {
+        const u = 0.08 + (i / 12) * 0.88;
+        getRailFrame(u, fPos, fTan, fSide, fNorm);
         const tie = new THREE.Mesh(crossTieGeo, darkMetalMat);
-        tie.rotation.x = Math.PI / 2;
-        tie.position.set(pt.x, pt.y - 0.24, pt.z);
+        tie.position.copy(fPos).addScaledVector(fNorm, -railDrop);
+        tie.quaternion.setFromUnitVectors(WORLD_UP, fSide);
         scene.add(tie);
       }
 
@@ -755,10 +910,10 @@ export default function SphereCanvas({
         scene.add(foot);
       };
 
-      // Left bend support, right bend support, and center showcase column
-      addRailPillar(-1.42, -3.36, 0.34);
-      addRailPillar(1.36, -4.08, 0.44);
-      addRailPillar(0, -4.74, 0.54);
+      // Left U-bend support, right U-bend support, and showcase cradle column
+      addRailPillar(-1.58, -3.5, 0.34);
+      addRailPillar(1.44, -4.34, 0.66);
+      addRailPillar(0, -4.74, 0.76);
 
       // Showcase vitrine pedestal solidly resting on baseplate
       const cradleGeo = new THREE.CylinderGeometry(0.58, 0.68, 0.2, 36);
@@ -772,19 +927,17 @@ export default function SphereCanvas({
       });
       materialsToDispose.push(cradleMat);
       const cradleMesh = new THREE.Mesh(cradleGeo, cradleMat);
-      cradleMesh.position.set(0, -4.84, 0.54);
+      cradleMesh.position.set(0, -4.84, 0.76);
       scene.add(cradleMesh);
 
       const glassRimGeo = new THREE.TorusGeometry(0.6, 0.032, 12, 40);
       geometriesToDispose.push(glassRimGeo);
       const glassRimMesh = new THREE.Mesh(glassRimGeo, chromeMat);
       glassRimMesh.rotation.x = Math.PI / 2;
-      glassRimMesh.position.set(0, -4.74, 0.54);
+      glassRimMesh.position.set(0, -4.74, 0.76);
       scene.add(glassRimMesh);
 
       // --- Double-sided ceramic marbles ---
-      const count = numbers.length;
-      const marbleRadius = Math.max(0.165, Math.min(0.32, 1.02 / Math.cbrt(Math.max(count, 8))));
       const marbleGeo = new THREE.SphereGeometry(marbleRadius, 24, 18);
       geometriesToDispose.push(marbleGeo);
 
@@ -857,6 +1010,8 @@ export default function SphereCanvas({
       let prevAutoAngle = 0;
       let exitTumbleSeeded = false;
       let restQuatCaptured = false;
+      let prevChuteS = 0;
+      const contactFlags = new Uint8Array(marbles.length);
 
       const projectWorldPoint = (wx: number, wy: number, wz: number, buf: THREE.Vector3) => {
         const rect = renderer!.domElement.getBoundingClientRect();
@@ -965,6 +1120,7 @@ export default function SphereCanvas({
           exitTumbleSeeded = false;
           restQuatCaptured = false;
           prevAutoAngle = drumAngle;
+          prevChuteS = 0;
         }
 
         // Apply remote crank sync for spectators/other moderators
@@ -982,7 +1138,9 @@ export default function SphereCanvas({
           (props.status === 'completed' || props.status === 'closed') &&
           props.winnerNum !== null;
 
-        let extractProgress = 0;
+        let extractElapsedSec = 0;
+        let extractTotalSec = 4.0;
+        let extractActive = false;
         let showWinnerInVitrine = isCompleted;
         let inAutoSpinPhase = false;
         let inAutoSettlePause = false;
@@ -991,9 +1149,8 @@ export default function SphereCanvas({
           const syncedNow = Date.now() + props.serverTimeOffsetMs;
           const elapsed = Math.max(0, syncedNow - props.animationStartMs);
           const total = Math.max(4000, props.animationDurationMs);
-          const spinPhaseEnd = props.spinMode === 'auto' ? total * 0.375 : 0;
-          const settlePhaseEnd = props.spinMode === 'auto' ? total * 0.465 : total * 0.05;
-          const rampDuration = total - settlePhaseEnd;
+          const spinPhaseEnd = props.spinMode === 'auto' ? total * 0.418 : 0;
+          const settlePhaseEnd = props.spinMode === 'auto' ? total * 0.518 : total * 0.08;
 
           if (elapsed < spinPhaseEnd) {
             if (isAutoRunning) {
@@ -1015,8 +1172,10 @@ export default function SphereCanvas({
               prevAutoAngle = AUTO_TOTAL_TURNS_RAD;
             }
           } else {
-            extractProgress = Math.min(1, (elapsed - settlePhaseEnd) / Math.max(1500, rampDuration));
-            if (extractProgress >= 1) {
+            extractActive = true;
+            extractElapsedSec = (elapsed - settlePhaseEnd) / 1000;
+            extractTotalSec = Math.max(2.0, (total - settlePhaseEnd) / 1000);
+            if (extractElapsedSec >= extractTotalSec) {
               showWinnerInVitrine = true;
               if (!animationCompletedFired && props.onAnimationComplete) {
                 animationCompletedFired = true;
@@ -1069,7 +1228,7 @@ export default function SphereCanvas({
           const m = marbles[i];
           m.isWinner = Boolean(winnerBody && m === winnerBody);
 
-          if (m.isWinner && (extractProgress > 0 || showWinnerInVitrine)) {
+          if (m.isWinner && (extractActive || showWinnerInVitrine)) {
             if (showWinnerInVitrine) {
               // Hero showcase: gracefully hovering centered over the drum with subtle breath
               const breathY = Math.sin(nowPerf * 0.0022) * 0.045;
@@ -1089,13 +1248,13 @@ export default function SphereCanvas({
                 launchConfetti();
               }
             } else {
-              // 3-phase organic extraction:
-              //   Phase A (0.00 -> 0.50): Realistic piecewise-gravity roll down twin-tube chrome rail
-              //   Phase B (0.50 -> 0.55): Brief natural rest pause motionless in cradle
-              //   Phase C (0.55 -> 1.00): Dramatic levitation to hero center + zoom (2.35x) +
-              //                           slow number centering + continuous 3-wave confetti!
-              const rollEnd = 0.5;
-              const revealStart = 0.55;
+              // 3-phase Newtonian extraction:
+              //   Phase A (roll): Pre-integrated rolling-sphere ODE down 3D banked S-chute
+              //   Phase B (pause): Brief natural rest motionless in cradle
+              //   Phase C (reveal): Levitation to hero center + zoom (2.35x) + centering + confetti
+              const rollDurationSec = Math.min(chuteSim.durationSec, extractTotalSec * 0.46);
+              const cradlePauseSec = 0.35;
+              const revealStartSec = rollDurationSec + cradlePauseSec;
 
               if (!exitTumbleSeeded) {
                 exitTumbleSeeded = true;
@@ -1104,42 +1263,37 @@ export default function SphereCanvas({
                 );
               }
 
-              if (extractProgress <= rollEnd) {
-                const rollT = extractProgress / rollEnd;
-                const prevRollT = Math.max(0, (extractProgress - 0.01) / rollEnd);
-                sampleZigzagPath(prevRollT, TMP_RAMP_PREV);
-                sampleZigzagPath(rollT, TMP_RAMP_POS);
+              if (extractElapsedSec <= rollDurationSec) {
+                const simT = (extractElapsedSec / Math.max(0.05, rollDurationSec)) * chuteSim.durationSec;
+                const { u, s } = sampleChuteSim(chuteSim, simT);
+                getRailFrame(u, TMP_RAMP_POS, TMP_RAMP_DIR, TMP_TANGENT, TMP_FLOOR_NORMAL);
                 m.pos.copy(TMP_RAMP_POS);
                 m.mesh.position.copy(m.pos);
-                m.mesh.scale.setScalar(1.0 + rollT * 0.15);
+                m.mesh.scale.setScalar(1.0 + u * 0.14);
 
-                TMP_RAMP_DIR.subVectors(TMP_RAMP_POS, TMP_RAMP_PREV);
-                const dist = TMP_RAMP_DIR.length();
-                if (dist > 0.0001) {
-                  TMP_RAMP_DIR.divideScalar(dist);
-                  TMP_FLOOR_NORMAL.set(-TMP_RAMP_DIR.y, TMP_RAMP_DIR.x, 0.32).normalize();
-                  TMP_ROLL_AXIS.crossVectors(TMP_FLOOR_NORMAL, TMP_RAMP_DIR).normalize();
-                  if (TMP_ROLL_AXIS.lengthSq() > 0.0001) {
-                    // Exact distance-coupled rolling rotation through every slope & turn
-                    TMP_QUAT.setFromAxisAngle(TMP_ROLL_AXIS, (dist / m.radius) * 1.18);
+                const ds = s - prevChuteS;
+                prevChuteS = s;
+                if (Math.abs(ds) > 0.00005) {
+                  TMP_ROLL_AXIS.crossVectors(TMP_FLOOR_NORMAL, TMP_RAMP_DIR);
+                  if (TMP_ROLL_AXIS.lengthSq() > 1e-6) {
+                    TMP_ROLL_AXIS.normalize();
+                    TMP_QUAT.setFromAxisAngle(TMP_ROLL_AXIS, ds / chuteSim.rEff);
                     m.mesh.quaternion.premultiply(TMP_QUAT);
                   }
-                  TMP_QUAT.setFromAxisAngle(TMP_RAMP_DIR, (dist / m.radius) * 0.28);
-                  m.mesh.quaternion.premultiply(TMP_QUAT);
                 }
-              } else if (extractProgress < revealStart) {
+              } else if (extractElapsedSec < revealStartSec) {
                 // Brief natural rest in cradle in landed random orientation
-                TMP_RAMP_POS.copy(ZIGZAG_WAYPOINTS[ZIGZAG_WAYPOINTS.length - 1]);
-                m.pos.copy(TMP_RAMP_POS);
+                m.pos.copy(CHUTE_END_POS);
                 m.mesh.position.copy(m.pos);
-                m.mesh.scale.setScalar(1.15);
+                m.mesh.scale.setScalar(1.14);
               } else {
                 if (!restQuatCaptured) {
                   restQuatCaptured = true;
                   TMP_REST_QUAT.copy(m.mesh.quaternion);
                 }
 
-                const revealT = Math.min(1, (extractProgress - revealStart) / (1 - revealStart));
+                const revealSpan = Math.max(0.3, extractTotalSec - revealStartSec);
+                const revealT = Math.min(1, (extractElapsedSec - revealStartSec) / revealSpan);
                 // Smooth cubic ease-in-out for majestic levitation, zoom & number centering
                 const smoothReveal =
                   revealT < 0.5
@@ -1154,14 +1308,10 @@ export default function SphereCanvas({
                 }
 
                 // Levitate gracefully from showcase cradle -> hero center in front of camera
-                TMP_LEVITATE_POS.lerpVectors(
-                  ZIGZAG_WAYPOINTS[ZIGZAG_WAYPOINTS.length - 1],
-                  HERO_POS,
-                  smoothReveal
-                );
+                TMP_LEVITATE_POS.lerpVectors(CHUTE_END_POS, HERO_POS, smoothReveal);
                 m.pos.copy(TMP_LEVITATE_POS);
                 m.mesh.position.copy(m.pos);
-                m.mesh.scale.setScalar(1.15 + smoothReveal * 1.2); // 1.15x -> 2.35x
+                m.mesh.scale.setScalar(1.14 + smoothReveal * 1.21); // 1.14x -> 2.35x
 
                 // Slowly rotate nearer numbered face squarely toward camera (+Z)
                 TMP_LOCAL_Z.set(0, 0, 1).applyQuaternion(TMP_REST_QUAT);
@@ -1176,20 +1326,26 @@ export default function SphereCanvas({
           m.mesh.scale.setScalar(1);
         }
 
-        // --- Step 2: 2 physics sub-steps per frame for crisp -36.0 gravity & zero tunneling ---
-        const subSteps = 2;
+        // --- Step 2: 4 physics sub-steps per frame (-72.0 ~1g gravity, contact-only friction) ---
+        const subSteps = 4;
         const subDt = dt / subSteps;
+        const airLinFactor = Math.pow(0.9985, subDt * 60);
+        const airAngFactor = Math.pow(0.992, subDt * 60);
+        const contactLinFactor = Math.pow(isSpinning ? 0.994 : 0.86, subDt * 60);
+        const contactAngFactor = Math.pow(isSpinning ? 0.97 : 0.78, subDt * 60);
 
         for (let step = 0; step < subSteps; step += 1) {
+          contactFlags.fill(0);
+
           for (let i = 0; i < marbles.length; i += 1) {
             const m = marbles[i];
-            if (m.isWinner && (extractProgress > 0 || showWinnerInVitrine)) continue;
+            if (m.isWinner && (extractActive || showWinnerInVitrine)) continue;
 
             m.vel.y += GRAVITY * subDt;
 
             // Subtle lateral agitation in Z/depth when spinning briskly for authentic 3D mixing
             if (isSpinning && Math.abs(drumVel) > 1.8) {
-              const agit = Math.min(3.8, Math.abs(drumVel) * 0.42);
+              const agit = Math.min(5.5, Math.abs(drumVel) * 0.55);
               m.vel.z += Math.sin(nowPerf * 0.009 + i * 1.9) * agit * subDt;
               m.vel.x += Math.cos(nowPerf * 0.007 + i * 1.3) * (agit * 0.45) * subDt;
             }
@@ -1206,28 +1362,29 @@ export default function SphereCanvas({
                 const d = TMP_BAFFLE_LOCAL.length();
                 const hitR = m.radius + 0.22;
                 if (d < hitR && Math.abs(m.pos.z) < SPHERE_RADIUS * 0.56) {
+                  contactFlags[i] = 1;
                   TMP_NORMAL.set(-Math.cos(theta), -Math.sin(theta), 0).normalize();
                   // Tangential velocity of baffle for omega = (0, 0, -drumVel): (drumVel * by, -drumVel * bx, 0)
                   TMP_BAFFLE_VEL.set(drumVel * by, -drumVel * bx, 0);
-                  m.vel.lerp(TMP_BAFFLE_VEL, 0.44);
-                  m.vel.addScaledVector(TMP_NORMAL, Math.abs(drumVel) * 0.42);
-                  m.pos.addScaledVector(TMP_NORMAL, (hitR - d) * 0.48);
+                  m.vel.lerp(TMP_BAFFLE_VEL, 0.52);
+                  m.vel.addScaledVector(TMP_NORMAL, Math.abs(drumVel) * 0.52);
+                  m.pos.addScaledVector(TMP_NORMAL, (hitR - d) * 0.65);
                 }
               }
             }
           }
 
-          // 3 constraint-relaxation iterations (marble-marble FIRST, sphere wall SECOND)
-          for (let iter = 0; iter < 3; iter += 1) {
+          // 2 constraint-relaxation iterations per sub-step (8 total per frame)
+          for (let iter = 0; iter < 2; iter += 1) {
             const applyImpulse = iter === 0;
 
             for (let i = 0; i < marbles.length; i += 1) {
               const a = marbles[i];
-              if (a.isWinner && (extractProgress > 0 || showWinnerInVitrine)) continue;
+              if (a.isWinner && (extractActive || showWinnerInVitrine)) continue;
 
               for (let j = i + 1; j < marbles.length; j += 1) {
                 const b = marbles[j];
-                if (b.isWinner && (extractProgress > 0 || showWinnerInVitrine)) continue;
+                if (b.isWinner && (extractActive || showWinnerInVitrine)) continue;
 
                 TMP_DIFF.subVectors(b.pos, a.pos);
                 const minDist = a.radius + b.radius + 0.004;
@@ -1239,12 +1396,14 @@ export default function SphereCanvas({
 
                   a.pos.addScaledVector(TMP_NORMAL, -overlap);
                   b.pos.addScaledVector(TMP_NORMAL, overlap);
+                  contactFlags[i] = 1;
+                  contactFlags[j] = 1;
 
                   if (applyImpulse) {
                     TMP_REL_VEL.subVectors(b.vel, a.vel);
                     const vn = TMP_REL_VEL.dot(TMP_NORMAL);
-                    if (vn < -0.35) {
-                      const restitution = isSpinning ? 0.28 : 0.0;
+                    if (vn < -1.2) {
+                      const restitution = isSpinning ? 0.34 : 0.14;
                       const impulse = -(1 + restitution) * vn * 0.5;
                       a.vel.addScaledVector(TMP_NORMAL, -impulse);
                       b.vel.addScaledVector(TMP_NORMAL, impulse);
@@ -1253,6 +1412,11 @@ export default function SphereCanvas({
                       a.vel.addScaledVector(TMP_NORMAL, -impulse);
                       b.vel.addScaledVector(TMP_NORMAL, impulse);
                     }
+
+                    const contactFriction = isSpinning ? 0.08 : 0.25;
+                    TMP_TANGENT.copy(TMP_REL_VEL).addScaledVector(TMP_NORMAL, -vn);
+                    a.vel.addScaledVector(TMP_TANGENT, contactFriction * 0.5);
+                    b.vel.addScaledVector(TMP_TANGENT, -contactFriction * 0.5);
                   }
                 }
               }
@@ -1260,7 +1424,7 @@ export default function SphereCanvas({
 
             for (let i = 0; i < marbles.length; i += 1) {
               const m = marbles[i];
-              if (m.isWinner && (extractProgress > 0 || showWinnerInVitrine)) continue;
+              if (m.isWinner && (extractActive || showWinnerInVitrine)) continue;
 
               const maxDist = SPHERE_RADIUS - m.radius - 0.03;
               const distSq = m.pos.lengthSq();
@@ -1268,6 +1432,7 @@ export default function SphereCanvas({
                 const dist = Math.sqrt(distSq);
                 TMP_NORMAL.copy(m.pos).divideScalar(dist);
                 m.pos.copy(TMP_NORMAL).multiplyScalar(maxDist);
+                contactFlags[i] = 1;
 
                 if (applyImpulse) {
                   // Wall velocity for Z-axis rotation omega = (0, 0, -drumVel): (drumVel * y, -drumVel * x, 0)
@@ -1276,42 +1441,41 @@ export default function SphereCanvas({
                   TMP_REL_VEL.set(m.vel.x - wallVelX, m.vel.y - wallVelY, m.vel.z);
 
                   const vn = TMP_REL_VEL.dot(TMP_NORMAL);
-                  if (vn > 0.35) {
-                    const restitution = isSpinning ? 0.24 : 0.0;
+                  if (vn > 1.2) {
+                    const restitution = isSpinning ? 0.3 : 0.12;
                     m.vel.addScaledVector(TMP_NORMAL, -(1 + restitution) * vn);
                   } else if (vn > 0) {
                     m.vel.addScaledVector(TMP_NORMAL, -vn);
                   }
 
-                  const friction = isSpinning ? 0.18 : 0.32;
+                  const friction = isSpinning ? 0.26 : 0.45;
                   TMP_TANGENT.copy(TMP_REL_VEL).addScaledVector(TMP_NORMAL, -Math.max(0, vn));
                   m.vel.addScaledVector(TMP_TANGENT, -friction);
 
                   if (isSpinning) {
                     TMP_AXIS.crossVectors(TMP_NORMAL, TMP_TANGENT);
-                    m.angVel.addScaledVector(TMP_AXIS, 0.36);
+                    m.angVel.addScaledVector(TMP_AXIS, 0.55);
                   }
                 }
               }
             }
           }
 
-          // Damping & rest snap per sub-step
-          const linDamp = isSpinning ? 0.996 : 0.8;
-          const angDamp = isSpinning ? 0.975 : 0.72;
-          const linFactor = Math.pow(linDamp, subDt * 60);
-          const angFactor = Math.pow(angDamp, subDt * 60);
-
+          // Contact-only damping & rest snap (free-falling marbles keep crisp near-zero air drag)
           for (let i = 0; i < marbles.length; i += 1) {
             const m = marbles[i];
-            if (m.isWinner && (extractProgress > 0 || showWinnerInVitrine)) continue;
+            if (m.isWinner && (extractActive || showWinnerInVitrine)) continue;
 
-            m.vel.multiplyScalar(linFactor);
-            m.angVel.multiplyScalar(angFactor);
-
-            if (!isSpinning) {
-              if (m.vel.lengthSq() < 0.01) m.vel.set(0, 0, 0);
-              if (m.angVel.lengthSq() < 0.012) m.angVel.set(0, 0, 0);
+            if (contactFlags[i] === 0) {
+              m.vel.multiplyScalar(airLinFactor);
+              m.angVel.multiplyScalar(airAngFactor);
+            } else {
+              m.vel.multiplyScalar(contactLinFactor);
+              m.angVel.multiplyScalar(contactAngFactor);
+              if (!isSpinning) {
+                if (m.vel.lengthSq() < 0.04) m.vel.set(0, 0, 0);
+                if (m.angVel.lengthSq() < 0.02) m.angVel.set(0, 0, 0);
+              }
             }
           }
         }
@@ -1319,7 +1483,7 @@ export default function SphereCanvas({
         // --- Step 3: Mesh sync for non-winning marbles ---
         for (let i = 0; i < marbles.length; i += 1) {
           const m = marbles[i];
-          if (m.isWinner && (extractProgress > 0 || showWinnerInVitrine)) continue;
+          if (m.isWinner && (extractActive || showWinnerInVitrine)) continue;
 
           m.mesh.position.copy(m.pos);
           const angSpeed = m.angVel.length();
